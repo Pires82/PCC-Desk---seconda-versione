@@ -1,0 +1,322 @@
+import { Order, EmailTemplate, AutomationRule, EmailLog, PlaceholderDefinition, DriveSyncTarget, SecurityConfig } from '../types';
+import { INITIAL_ORDERS, INITIAL_TEMPLATES, INITIAL_RULES, INITIAL_LOGS } from '../data/initialData';
+import { DEFAULT_PLACEHOLDERS } from './emailRenderer';
+
+const STORAGE_KEYS = {
+  ORDERS: 'omniadesk_orders_v4',
+  TEMPLATES: 'omniadesk_templates_v4',
+  RULES: 'omniadesk_rules_v4',
+  LOGS: 'omniadesk_logs_v4',
+  PLACEHOLDERS: 'omniadesk_placeholders_v4',
+  DRIVE_TARGETS: 'omniadesk_drive_targets_v4',
+  SECURITY: 'omniadesk_security_v4',
+  OUTLOOK_SENDER: 'omniadesk_outlook_sender_v4',
+  M365_SENDER: 'omniadesk_m365_sender_v4',
+  FILTER_PRESETS: 'omniadesk_filter_presets_v4',
+};
+
+export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
+  adminEmail: 'pires82@libero.it',
+  accessPasswordEnabled: false,
+  isLocked: false,
+};
+
+export const loadOrders = (): Order[] => {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.ORDERS);
+    return data ? JSON.parse(data) : INITIAL_ORDERS;
+  } catch (e) {
+    console.error('Failed to load orders', e);
+    return INITIAL_ORDERS;
+  }
+};
+
+export const saveOrders = (orders: Order[]): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+  } catch (e) {
+    console.error('Failed to save orders', e);
+  }
+};
+
+export const loadTemplates = (): EmailTemplate[] => {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.TEMPLATES);
+    return data ? JSON.parse(data) : INITIAL_TEMPLATES;
+  } catch (e) {
+    console.error('Failed to load templates', e);
+    return INITIAL_TEMPLATES;
+  }
+};
+
+export const saveTemplates = (templates: EmailTemplate[]): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.TEMPLATES, JSON.stringify(templates));
+  } catch (e) {
+    console.error('Failed to save templates', e);
+  }
+};
+
+export const loadRules = (): AutomationRule[] => {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.RULES);
+    return data ? JSON.parse(data) : INITIAL_RULES;
+  } catch (e) {
+    console.error('Failed to load rules', e);
+    return INITIAL_RULES;
+  }
+};
+
+export const saveRules = (rules: AutomationRule[]): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.RULES, JSON.stringify(rules));
+  } catch (e) {
+    console.error('Failed to save rules', e);
+  }
+};
+
+export const loadLogs = (): EmailLog[] => {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.LOGS);
+    return data ? JSON.parse(data) : INITIAL_LOGS;
+  } catch (e) {
+    console.error('Failed to load logs', e);
+    return INITIAL_LOGS;
+  }
+};
+
+export const saveLogs = (logs: EmailLog[]): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(logs));
+  } catch (e) {
+    console.error('Failed to save logs', e);
+  }
+};
+
+export const loadPlaceholders = (): PlaceholderDefinition[] => {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.PLACEHOLDERS);
+    return data ? JSON.parse(data) : DEFAULT_PLACEHOLDERS;
+  } catch (e) {
+    console.error('Failed to load placeholders', e);
+    return DEFAULT_PLACEHOLDERS;
+  }
+};
+
+export const savePlaceholders = (placeholders: PlaceholderDefinition[]): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.PLACEHOLDERS, JSON.stringify(placeholders));
+  } catch (e) {
+    console.error('Failed to save placeholders', e);
+  }
+};
+
+export const loadDriveTargets = (): DriveSyncTarget[] => {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.DRIVE_TARGETS);
+    return data ? JSON.parse(data) : [];
+  } catch (e) {
+    console.error('Failed to load drive targets', e);
+    return [];
+  }
+};
+
+export const saveDriveTargets = (targets: DriveSyncTarget[]): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.DRIVE_TARGETS, JSON.stringify(targets));
+  } catch (e) {
+    console.error('Failed to save drive targets', e);
+  }
+};
+
+export const loadSecurityConfig = (): SecurityConfig => {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.SECURITY);
+    return data ? { ...DEFAULT_SECURITY_CONFIG, ...JSON.parse(data) } : DEFAULT_SECURITY_CONFIG;
+  } catch (e) {
+    console.error('Failed to load security config', e);
+    return DEFAULT_SECURITY_CONFIG;
+  }
+};
+
+export const saveSecurityConfig = (cfg: SecurityConfig): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.SECURITY, JSON.stringify(cfg));
+  } catch (e) {
+    console.error('Failed to save security config', e);
+  }
+};
+
+export const loadOutlookSenderEmail = (): string => {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.OUTLOOK_SENDER) || '';
+  } catch (e) {
+    console.error('Failed to load Outlook sender email', e);
+    return '';
+  }
+};
+
+export const saveOutlookSenderEmail = (email: string): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.OUTLOOK_SENDER, email.trim());
+  } catch (e) {
+    console.error('Failed to save Outlook sender email', e);
+  }
+};
+
+export const loadM365SenderEmail = (): string => {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.M365_SENDER) || '';
+  } catch (e) {
+    console.error('Failed to load M365 sender email', e);
+    return '';
+  }
+};
+
+export const saveM365SenderEmail = (email: string): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.M365_SENDER, email.trim());
+  } catch (e) {
+    console.error('Failed to save M365 sender email', e);
+  }
+};
+
+export interface SavedFilterPreset {
+  id: string;
+  name: string;
+  materialFilter: 'all' | 'lavorabili' | 'mancante' | 'completo';
+  rowStatusFilter: 'all' | 'incorso' | 'completati' | 'inlavorazione' | 'in_attesa' | 'annullati';
+  colLavorabileFilter: 'all' | 'si' | 'no';
+  colScadenzeFilter: 'all' | 'acquistato_si' | 'acquistato_no' | 'completato_si' | 'completato_no';
+  colStepPrecFilter: 'all' | 'si' | 'no';
+  colReportFilter: 'all' | 'inserito' | 'mancante';
+  colFatturaFilter: 'all' | 'fatturato' | 'da_fatturare' | 'con_arretrati';
+  colFinitoFilter: 'all' | 'si' | 'no';
+  colGestionaleFilter: string;
+  searchTerm?: string;
+}
+
+export const loadFilterPresets = (): SavedFilterPreset[] => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.FILTER_PRESETS);
+    return raw ? JSON.parse(raw) : [];
+  } catch (e) {
+    console.error('Failed to load filter presets', e);
+    return [];
+  }
+};
+
+export const saveFilterPresets = (presets: SavedFilterPreset[]): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.FILTER_PRESETS, JSON.stringify(presets));
+  } catch (e) {
+    console.error('Failed to save filter presets', e);
+  }
+};
+
+export const exportAllDataAsJSON = (): string => {
+  const bundle = {
+    exportDate: new Date().toISOString(),
+    version: '4.0',
+    orders: loadOrders(),
+    templates: loadTemplates(),
+    rules: loadRules(),
+    logs: loadLogs()
+  };
+  return JSON.stringify(bundle, null, 2);
+};
+
+export const exportOrdersAsCSV = (orders: Order[]): string => {
+  const headers = [
+    'ID',
+    'Nome Ente',
+    'Allineamento Anni',
+    'Scadenze Anni',
+    'Scadenze Acquistato',
+    'Scadenze Completato',
+    'Anno Competenza',
+    'Trimestre',
+    'Tipo Credenziali',
+    'Fornitore SPID',
+    'Nome Utente',
+    'Password',
+    'Referenti',
+    'Email',
+    'Telefoni',
+    'Non Pagate',
+    '003',
+    'Password Inviata',
+    'Export Inviato',
+    'Data Ora Invio Attivazione',
+    'Fatto Step Precedente',
+    'Data Ora Report',
+    'Data Fatturazione',
+    'Ha Arretrati',
+    'Finito',
+    'Gestionale',
+    'Note',
+    'Stato'
+  ];
+
+  const escapeCSV = (val: string | undefined | null | boolean | number): string => {
+    if (val === undefined || val === null) return '""';
+    const str = String(val).replace(/"/g, '""');
+    return `"${str}"`;
+  };
+
+  const rows = orders.map(o => {
+    const refs = o.referenti?.map(r => r.nome + (r.ruolo ? ` (${r.ruolo})` : '')).join(' | ') || '';
+    const emails = o.emails?.join(' | ') || '';
+    const tels = o.telefoni?.map(t => `${t.numero}${t.intestatario ? ` (${t.intestatario})` : ''}`).join(' | ') || '';
+    
+    let statoStr = 'In lavorazione';
+    if (o.rigaStato === 'Completato' || o.rigaCompletata) statoStr = 'Completato (Verde)';
+    else if (o.rigaStato === 'InAttesaOrdine' || o.rigaInAttesaOrdine) statoStr = 'In attesa ordine (Blu)';
+    else if (o.rigaStato === 'Annullato' || o.rigaAnnullata) statoStr = 'Annullato (Rosso)';
+
+    return [
+      escapeCSV(o.id),
+      escapeCSV(o.nomeComune),
+      escapeCSV(o.anniAllineare),
+      escapeCSV(o.anniScadenze),
+      escapeCSV(o.servizioScadenze?.acquistato || 'No'),
+      escapeCSV(o.servizioScadenze?.completato || 'No'),
+      escapeCSV(o.annoCompetenza),
+      escapeCSV(o.trimestre),
+      escapeCSV(o.credenziali?.tipo || 'Standard'),
+      escapeCSV(o.credenziali?.spidProvider || ''),
+      escapeCSV(o.credenziali?.nomeUtente || ''),
+      escapeCSV(o.credenziali?.password || ''),
+      escapeCSV(refs),
+      escapeCSV(emails),
+      escapeCSV(tels),
+      escapeCSV(o.materiale?.nonPagate || 'No'),
+      escapeCSV(o.materiale?.flusso003 || 'No'),
+      escapeCSV(o.materiale?.passwordRicevuta || 'No'),
+      escapeCSV(o.materiale?.exportRicevuto || 'No'),
+      escapeCSV(o.dataOraAttivazione || ''),
+      escapeCSV(o.fattoStepPrecedente || 'No'),
+      escapeCSV(o.dataOraReport || ''),
+      escapeCSV(o.dataFattura || ''),
+      escapeCSV(o.haArretrati ? 'Sì' : 'No'),
+      escapeCSV(o.finito || 'No'),
+      escapeCSV(o.gestionale || ''),
+      escapeCSV(o.note || ''),
+      escapeCSV(statoStr)
+    ].join(';');
+  });
+
+  return [headers.join(';'), ...rows].join('\r\n');
+};
+
+export const triggerFileDownload = (content: string, filename: string, mimeType: string = 'text/plain;charset=utf-8'): void => {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+};

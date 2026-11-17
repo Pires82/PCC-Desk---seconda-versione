@@ -1,0 +1,572 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Profilo utente autenticato proprietario dei dati sincronizzati tra casa e ufficio",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID dell'utente",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Email Google verificata dell'utente",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Nome visualizzato",
+          "minLength": 0,
+          "maxLength": 150
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server di creazione profilo"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server di ultimo aggiornamento"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Scheda ordine lavorazione trimestrale/annuale per un Ente Comunale",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identificativo univoco ordine",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID del proprietario",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nomeComune": {
+          "type": "string",
+          "description": "Nome dell'ente senza prefisso Comune di",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "anniAllineare": {
+          "type": "string",
+          "description": "Anni servizio allineamento",
+          "maxLength": 100
+        },
+        "anniScadenze": {
+          "type": "string",
+          "description": "Anni servizio correzione scadenze",
+          "maxLength": 100
+        },
+        "annoCompetenza": {
+          "type": "integer",
+          "description": "Anno di competenza del foglio"
+        },
+        "trimestre": {
+          "type": "string",
+          "enum": ["T1_APRILE", "T2_LUGLIO", "T3_OTTOBRE", "T4_GENNAIO"],
+          "description": "Trimestre di riferimento"
+        },
+        "servizioScadenze": {
+          "type": "object",
+          "description": "Stato servizio scadenze (acquistato e completato)"
+        },
+        "altriServizi": {
+          "type": "array",
+          "description": "Lista servizi spot personalizzati (codice 850399)"
+        },
+        "costiServizi": {
+          "type": "object",
+          "description": "Costi servizi per codici fatturazione (850252, 850354, 850244, 850399)"
+        },
+        "credenziali": {
+          "type": "object",
+          "description": "Credenziali MEF o SPID"
+        },
+        "referenti": {
+          "type": "array",
+          "description": "Lista referenti ente"
+        },
+        "emails": {
+          "type": "array",
+          "description": "Lista email di contatto"
+        },
+        "telefoni": {
+          "type": "array",
+          "description": "Lista numeri di telefono con intestatario"
+        },
+        "materiale": {
+          "type": "object",
+          "description": "Stato 4 voci materiale inviato inclusa data export"
+        },
+        "dataOraInizioLavorazione": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "dataOraAttivazione": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "fattoStepPrecedente": {
+          "type": "string",
+          "enum": ["Sì", "No", "-"],
+          "maxLength": 20
+        },
+        "dataOraReport": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "dataFattura": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "haArretrati": {
+          "type": "boolean"
+        },
+        "arretratiFatturati": {
+          "type": "boolean"
+        },
+        "anniArretrati": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "finito": {
+          "type": "string",
+          "enum": ["Sì", "No", "-"],
+          "maxLength": 10
+        },
+        "gestionale": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "rigaStato": {
+          "type": "string",
+          "enum": ["InCorso", "Completato", "InAttesaOrdine", "InLavorazione", "Annullato"],
+          "maxLength": 40
+        },
+        "rigaCompletata": {
+          "type": "boolean"
+        },
+        "rigaAnnullata": {
+          "type": "boolean"
+        },
+        "rigaInAttesaOrdine": {
+          "type": "boolean"
+        },
+        "dataScadenzaMateriale": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "dataInserimento": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "meseAcquisto": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "stato": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "ultimoInvio": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "ultimoSollecitoAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "stepSequenzaCompletato": {
+          "type": "integer"
+        },
+        "storicoModifiche": {
+          "type": "array",
+          "description": "Diario cronologico delle modifiche e attività sull'ente"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "nomeComune", "annoCompetenza", "trimestre", "finito", "stato", "createdAt", "updatedAt"]
+    },
+    "EmailTemplate": {
+      "title": "EmailTemplate",
+      "description": "Modello email personalizzabile con segnaposto",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "descrizione": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "oggetto": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "corpo": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "corpoHtml": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "categoria": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "dataModifica": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "nome", "oggetto", "corpo", "categoria", "createdAt", "updatedAt"]
+    },
+    "AutomationRule": {
+      "title": "AutomationRule",
+      "description": "Regola di automazione e solleciti",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "descrizione": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "templateId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tipoTrigger": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "attiva": {
+          "type": "boolean"
+        },
+        "annoCompetenza": {
+          "type": "integer"
+        },
+        "trimestre": {
+          "type": "string",
+          "enum": ["T1_APRILE", "T2_LUGLIO", "T3_OTTOBRE", "T4_GENNAIO"]
+        },
+        "dataOraProgrammata": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "giorniOffset": {
+          "type": "integer"
+        },
+        "oraRicorrente": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "giornoSettimana": {
+          "type": "integer"
+        },
+        "soloMaterialeNonInviato": {
+          "type": "boolean"
+        },
+        "condizioneMateriale": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "soloPeriodoAttivo": {
+          "type": "boolean"
+        },
+        "filtroStato": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "comuniSpecifici": {
+          "type": "array"
+        },
+        "sequenzaId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sequenzaStep": {
+          "type": "integer"
+        },
+        "modalitaInvioM365": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "ultimoControllo": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "totaleInvii": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "nome", "templateId", "tipoTrigger", "attiva", "createdAt", "updatedAt"]
+    },
+    "EmailLog": {
+      "title": "EmailLog",
+      "description": "Registro storico delle email inviate o preparate",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dataInvio": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "comune": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "oggetto": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "templateNome": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "regolaNome": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "canale": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "stato": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "dataInvio", "comune", "email", "oggetto", "canale", "stato", "createdAt", "updatedAt"]
+    },
+    "PlaceholderDefinition": {
+      "title": "PlaceholderDefinition",
+      "description": "Segnaposto email personalizzabile e sincronizzato tra dispositivi",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tag": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "example": { "type": "string", "maxLength": 300 },
+        "group": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "sourceField": { "type": "string", "maxLength": 80 },
+        "customValue": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "tag", "label", "group", "createdAt", "updatedAt"]
+    },
+    "DriveSyncTarget": {
+      "title": "DriveSyncTarget",
+      "description": "Metadati utenza Google Drive collegata per export Excel (nessun token salvato)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 150 },
+        "fileId": { "type": "string", "maxLength": 200 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "autoSync": { "type": "boolean" },
+        "lastSyncedAt": { "type": "string", "maxLength": 60 },
+        "lastStatus": { "type": "string", "maxLength": 40 },
+        "lastError": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "email", "fileName", "autoSync", "createdAt", "updatedAt"]
+    },
+    "SecurityConfig": {
+      "title": "SecurityConfig",
+      "description": "Configurazione sicurezza con hash SHA-256 e blocco amministratore pires82@libero.it",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "accessPasswordEnabled": { "type": "boolean" },
+        "accessPasswordHash": { "type": "string", "maxLength": 128 },
+        "passepartoutHash": { "type": "string", "maxLength": 128 },
+        "isLocked": { "type": "boolean" },
+        "lockReason": { "type": "string", "maxLength": 300 },
+        "lockedAt": { "type": "string", "maxLength": 60 },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "adminEmail", "accessPasswordEnabled", "isLocked", "createdAt", "updatedAt"]
+    },
+    "GlobalLockState": {
+      "title": "GlobalLockState",
+      "description": "Stato di blocco globale controllato dall'amministratore pires82@libero.it",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isLocked": { "type": "boolean" },
+        "lockReason": { "type": "string", "maxLength": 300 },
+        "lockedAt": { "type": "string", "maxLength": 60 },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "isLocked", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserWorkspace"
+      },
+      "description": "Profilo workspace utente"
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": {
+        "$ref": "#/entities/Order"
+      },
+      "description": "Ordini e comuni dell'utente sincronizzati in tempo reale"
+    },
+    "/users/{userId}/templates/{templateId}": {
+      "schema": {
+        "$ref": "#/entities/EmailTemplate"
+      },
+      "description": "Modelli email personalizzati dell'utente"
+    },
+    "/users/{userId}/rules/{ruleId}": {
+      "schema": {
+        "$ref": "#/entities/AutomationRule"
+      },
+      "description": "Regole di automazione dell'utente"
+    },
+    "/users/{userId}/logs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/EmailLog"
+      },
+      "description": "Registro storico invii dell'utente"
+    },
+    "/users/{userId}/placeholders/{placeholderId}": {
+      "schema": {
+        "$ref": "#/entities/PlaceholderDefinition"
+      },
+      "description": "Segnaposto email personalizzati dall'utente"
+    },
+    "/users/{userId}/driveTargets/{targetId}": {
+      "schema": {
+        "$ref": "#/entities/DriveSyncTarget"
+      },
+      "description": "Metadati utenze Google Drive configurate per il salvataggio Excel"
+    },
+    "/users/{userId}/security/{configId}": {
+      "schema": {
+        "$ref": "#/entities/SecurityConfig"
+      },
+      "description": "Configurazione sicurezza, password accesso, passpartout e stato blocco"
+    },
+    "/appConfig/{docId}": {
+      "schema": {
+        "$ref": "#/entities/GlobalLockState"
+      },
+      "description": "Stato di blocco globale controllato da pires82@libero.it"
+    }
+  }
+}

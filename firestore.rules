@@ -1,0 +1,495 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && request.auth.token.email == 'pires82@libero.it';
+    }
+
+    function isOptString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptBool(data, field) {
+      return !(field in data) || (data[field] is bool);
+    }
+
+    function isOptInt(data, field) {
+      return !(field in data) || (data[field] is int);
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserWorkspace(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && isOptString(data, 'displayName', 150)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'nomeComune', 'annoCompetenza', 'trimestre',
+          'finito', 'stato', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'nomeComune', 'anniAllineare', 'anniScadenze',
+          'annoCompetenza', 'trimestre', 'servizioScadenze', 'altriServizi',
+          'costiServizi', 'credenziali', 'referenti', 'emails', 'telefoni',
+          'materiale', 'dataOraInizioLavorazione', 'dataOraAttivazione',
+          'fattoStepPrecedente', 'dataOraReport', 'dataFattura', 'haArretrati',
+          'arretratiFatturati', 'anniArretrati', 'finito', 'gestionale', 'note',
+          'rigaStato', 'rigaCompletata', 'rigaAnnullata', 'rigaInAttesaOrdine',
+          'dataScadenzaMateriale', 'dataInserimento', 'meseAcquisto', 'stato',
+          'ultimoInvio', 'ultimoSollecitoAt', 'stepSequenzaCompletato',
+          'storicoModifiche', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.nomeComune is string && data.nomeComune.size() >= 1 && data.nomeComune.size() <= 200
+        && isOptString(data, 'anniAllineare', 100)
+        && isOptString(data, 'anniScadenze', 100)
+        && data.annoCompetenza is int && data.annoCompetenza >= 2000 && data.annoCompetenza <= 2100
+        && data.trimestre in ['T1_APRILE', 'T2_LUGLIO', 'T3_OTTOBRE', 'T4_GENNAIO']
+        && (!('servizioScadenze' in data) || (data.servizioScadenze is map && data.servizioScadenze.keys().hasOnly(['acquistato', 'completato'])))
+        && (!('altriServizi' in data) || (data.altriServizi is list && data.altriServizi.size() <= 20 && (data.altriServizi.size() == 0 || data.altriServizi[0] is map)))
+        && (!('costiServizi' in data) || (data.costiServizi is map && data.costiServizi.keys().hasOnly(['importoArretrati', 'anniArretratiCosto', 'importoAllineamento', 'importoScadenze', 'altriServiziNome', 'importoAltriServizi'])))
+        && (!('credenziali' in data) || (data.credenziali is map && data.credenziali.keys().hasOnly(['tipo', 'nomeUtente', 'password', 'spidProvider', 'spidTelefonoOtp', 'spidNote'])))
+        && (!('referenti' in data) || (data.referenti is list && data.referenti.size() <= 20 && (data.referenti.size() == 0 || data.referenti[0] is map)))
+        && (!('emails' in data) || (data.emails is list && data.emails.size() <= 30 && (data.emails.size() == 0 || data.emails[0] is string)))
+        && (!('telefoni' in data) || (data.telefoni is list && data.telefoni.size() <= 20 && (data.telefoni.size() == 0 || data.telefoni[0] is map)))
+        && (!('materiale' in data) || (
+          data.materiale is map
+          && data.materiale.keys().hasOnly(['nonPagate', 'flusso003', 'passwordRicevuta', 'exportRicevuto', 'exportData'])
+          && (!('exportData' in data.materiale) || (data.materiale.exportData is string && data.materiale.exportData.size() <= 40))
+        ))
+        && isOptString(data, 'dataOraInizioLavorazione', 60)
+        && isOptString(data, 'dataOraAttivazione', 60)
+        && isOptString(data, 'fattoStepPrecedente', 20)
+        && isOptString(data, 'dataOraReport', 60)
+        && isOptString(data, 'dataFattura', 60)
+        && isOptBool(data, 'haArretrati')
+        && isOptBool(data, 'arretratiFatturati')
+        && isOptString(data, 'anniArretrati', 60)
+        && data.finito is string && data.finito in ['Sì', 'No', '-'] && data.finito.size() <= 10
+        && isOptString(data, 'gestionale', 120)
+        && isOptString(data, 'note', 4000)
+        && isOptString(data, 'rigaStato', 40)
+        && isOptBool(data, 'rigaCompletata')
+        && isOptBool(data, 'rigaAnnullata')
+        && isOptBool(data, 'rigaInAttesaOrdine')
+        && isOptString(data, 'dataScadenzaMateriale', 60)
+        && isOptString(data, 'dataInserimento', 40)
+        && isOptString(data, 'meseAcquisto', 60)
+        && data.stato is string && data.stato.size() >= 1 && data.stato.size() <= 60
+        && isOptString(data, 'ultimoInvio', 60)
+        && isOptString(data, 'ultimoSollecitoAt', 60)
+        && isOptInt(data, 'stepSequenzaCompletato')
+        && (!('storicoModifiche' in data) || (data.storicoModifiche is list && data.storicoModifiche.size() <= 150 && (data.storicoModifiche.size() == 0 || data.storicoModifiche[0] is map)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTemplate(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'nome', 'oggetto', 'corpo', 'categoria', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'nome', 'descrizione', 'oggetto', 'corpo', 'corpoHtml', 'categoria', 'dataModifica', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 200
+        && isOptString(data, 'descrizione', 500)
+        && data.oggetto is string && data.oggetto.size() >= 1 && data.oggetto.size() <= 300
+        && data.corpo is string && data.corpo.size() <= 20000
+        && isOptString(data, 'corpoHtml', 60000)
+        && data.categoria is string && data.categoria.size() >= 1 && data.categoria.size() <= 80
+        && isOptString(data, 'dataModifica', 60)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRule(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'nome', 'templateId', 'tipoTrigger', 'attiva', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'nome', 'descrizione', 'templateId', 'tipoTrigger',
+          'attiva', 'annoCompetenza', 'trimestre', 'soloPeriodoAttivo',
+          'dataOraProgrammata', 'giorniOffset', 'oraRicorrente',
+          'giornoSettimana', 'soloMaterialeNonInviato', 'condizioneMateriale', 'filtroStato',
+          'comuniSpecifici', 'sequenzaId', 'sequenzaStep', 'modalitaInvioM365',
+          'ultimoControllo', 'totaleInvii', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 200
+        && isOptString(data, 'descrizione', 500)
+        && data.templateId is string && data.templateId.size() <= 128
+        && data.tipoTrigger is string && data.tipoTrigger.size() <= 60
+        && data.attiva is bool
+        && (!('annoCompetenza' in data) || (data.annoCompetenza is int && data.annoCompetenza >= 2000 && data.annoCompetenza <= 2100))
+        && (!('trimestre' in data) || (data.trimestre in ['T1_APRILE', 'T2_LUGLIO', 'T3_OTTOBRE', 'T4_GENNAIO']))
+        && isOptBool(data, 'soloPeriodoAttivo')
+        && isOptString(data, 'dataOraProgrammata', 60)
+        && isOptInt(data, 'giorniOffset')
+        && isOptString(data, 'oraRicorrente', 20)
+        && isOptInt(data, 'giornoSettimana')
+        && isOptBool(data, 'soloMaterialeNonInviato')
+        && isOptString(data, 'condizioneMateriale', 60)
+        && isOptString(data, 'filtroStato', 60)
+        && (!('comuniSpecifici' in data) || (data.comuniSpecifici is list && data.comuniSpecifici.size() <= 100 && (data.comuniSpecifici.size() == 0 || data.comuniSpecifici[0] is string)))
+        && isOptString(data, 'sequenzaId', 128)
+        && isOptInt(data, 'sequenzaStep')
+        && isOptString(data, 'modalitaInvioM365', 30)
+        && isOptString(data, 'ultimoControllo', 60)
+        && isOptInt(data, 'totaleInvii')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLog(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'dataInvio', 'comune', 'email', 'oggetto', 'canale', 'stato', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'dataInvio', 'comune', 'email', 'oggetto',
+          'templateNome', 'regolaNome', 'canale', 'stato', 'note', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.dataInvio is string && data.dataInvio.size() <= 60
+        && data.comune is string && data.comune.size() <= 200
+        && data.email is string && data.email.size() <= 500
+        && data.oggetto is string && data.oggetto.size() <= 300
+        && isOptString(data, 'templateNome', 200)
+        && isOptString(data, 'regolaNome', 200)
+        && data.canale is string && data.canale.size() <= 60
+        && data.stato is string && data.stato.size() <= 60
+        && isOptString(data, 'note', 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlaceholder(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'tag', 'label', 'group', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'tag', 'label', 'example', 'group', 'sourceField', 'customValue', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.tag is string && data.tag.size() >= 1 && data.tag.size() <= 120
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 200
+        && isOptString(data, 'example', 300)
+        && data.group is string && data.group.size() >= 1 && data.group.size() <= 60
+        && isOptString(data, 'sourceField', 80)
+        && isOptString(data, 'customValue', 2000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDriveTarget(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'email', 'fileName', 'autoSync', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'email', 'displayName', 'fileId', 'fileName', 'autoSync', 'lastSyncedAt', 'lastStatus', 'lastError', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && isOptString(data, 'displayName', 150)
+        && isOptString(data, 'fileId', 200)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.autoSync is bool
+        && isOptString(data, 'lastSyncedAt', 60)
+        && isOptString(data, 'lastStatus', 40)
+        && isOptString(data, 'lastError', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSecurityConfig(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'adminEmail', 'accessPasswordEnabled', 'isLocked', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'adminEmail', 'accessPasswordEnabled', 'accessPasswordHash', 'passepartoutHash', 'isLocked', 'lockReason', 'lockedAt', 'updatedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 200
+        && data.accessPasswordEnabled is bool
+        && isOptString(data, 'accessPasswordHash', 128)
+        && isOptString(data, 'passepartoutHash', 128)
+        && data.isLocked is bool
+        && isOptString(data, 'lockReason', 300)
+        && isOptString(data, 'lockedAt', 60)
+        && isOptString(data, 'updatedBy', 200)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGlobalLock(data) {
+      return data.keys().hasAll(['id', 'isLocked', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'isLocked', 'lockReason', 'lockedAt', 'updatedBy', 'updatedAt'])
+        && isValidId(data.id)
+        && data.isLocked is bool
+        && isOptString(data, 'lockReason', 300)
+        && isOptString(data, 'lockedAt', 60)
+        && isOptString(data, 'updatedBy', 200)
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Match Blocks
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserWorkspace(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserWorkspace(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']);
+      allow delete: if false;
+
+      match /orders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(orderId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(orderId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidOrder(incoming())
+          && incoming().id == orderId
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(orderId)
+          && isValidOrder(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Status, Material, Scadenze, Dates & Billing updates
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'stato', 'rigaStato', 'rigaCompletata', 'rigaAnnullata', 'rigaInAttesaOrdine',
+              'finito', 'fattoStepPrecedente', 'servizioScadenze', 'materiale',
+              'dataOraInizioLavorazione', 'dataOraAttivazione', 'dataOraReport', 'dataFattura',
+              'haArretrati', 'arretratiFatturati', 'anniArretrati', 'ultimoInvio',
+              'ultimoSollecitoAt', 'stepSequenzaCompletato', 'storicoModifiche', 'updatedAt'
+            ]) ||
+            // Action: Entity, Credentials, Spot Services, Referents, Contacts, Gestionale & Notes updates
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'nomeComune', 'anniAllineare', 'anniScadenze', 'annoCompetenza', 'trimestre',
+              'altriServizi', 'costiServizi', 'credenziali', 'referenti', 'emails', 'telefoni',
+              'gestionale', 'note', 'meseAcquisto', 'dataScadenzaMateriale', 'servizioScadenze',
+              'dataOraInizioLavorazione', 'storicoModifiche', 'updatedAt'
+            ]) ||
+            // Action: Full Order Modal Save
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'nomeComune', 'anniAllineare', 'anniScadenze', 'annoCompetenza', 'trimestre',
+              'servizioScadenze', 'altriServizi', 'costiServizi', 'credenziali', 'referenti',
+              'emails', 'telefoni', 'materiale', 'dataOraInizioLavorazione', 'dataOraAttivazione',
+              'fattoStepPrecedente', 'dataOraReport', 'dataFattura', 'haArretrati',
+              'arretratiFatturati', 'anniArretrati', 'finito', 'gestionale', 'note',
+              'rigaStato', 'rigaCompletata', 'rigaAnnullata', 'rigaInAttesaOrdine',
+              'dataScadenzaMateriale', 'dataInserimento', 'meseAcquisto', 'stato',
+              'ultimoInvio', 'ultimoSollecitoAt', 'stepSequenzaCompletato',
+              'storicoModifiche', 'updatedAt'
+            ])
+          );
+        allow delete: if isOwner(userId) && isValidId(orderId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /templates/{templateId} {
+        allow get: if isOwner(userId) && isValidId(templateId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(templateId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidTemplate(incoming())
+          && incoming().id == templateId
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(templateId)
+          && isValidTemplate(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'nome', 'descrizione', 'oggetto', 'corpo', 'corpoHtml', 'categoria', 'dataModifica', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(templateId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /rules/{ruleId} {
+        allow get: if isOwner(userId) && isValidId(ruleId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(ruleId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidRule(incoming())
+          && incoming().id == ruleId
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(ruleId)
+          && isValidRule(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'nome', 'descrizione', 'templateId', 'tipoTrigger', 'attiva',
+            'annoCompetenza', 'trimestre', 'soloPeriodoAttivo',
+            'dataOraProgrammata', 'giorniOffset', 'oraRicorrente', 'giornoSettimana',
+            'soloMaterialeNonInviato', 'condizioneMateriale', 'filtroStato', 'comuniSpecifici',
+            'sequenzaId', 'sequenzaStep', 'modalitaInvioM365',
+            'ultimoControllo', 'totaleInvii', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(ruleId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(logId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidLog(incoming())
+          && incoming().id == logId
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(logId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /placeholders/{placeholderId} {
+        allow get: if isOwner(userId) && isValidId(placeholderId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(placeholderId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidPlaceholder(incoming())
+          && incoming().id == placeholderId
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(placeholderId)
+          && isValidPlaceholder(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'tag', 'label', 'example', 'group', 'sourceField', 'customValue', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(placeholderId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /driveTargets/{targetId} {
+        allow get: if isOwner(userId) && isValidId(targetId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(targetId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidDriveTarget(incoming())
+          && incoming().id == targetId
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(targetId)
+          && isValidDriveTarget(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'displayName', 'fileId', 'fileName', 'autoSync', 'lastSyncedAt', 'lastStatus', 'lastError', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(targetId) && existing().ownerId == request.auth.uid;
+      }
+
+      match /security/{configId} {
+        allow get: if isOwner(userId) && isValidId(configId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(configId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidSecurityConfig(incoming())
+          && incoming().id == configId
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(configId)
+          && isValidSecurityConfig(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'adminEmail', 'accessPasswordEnabled', 'accessPasswordHash', 'passepartoutHash',
+            'isLocked', 'lockReason', 'lockedAt', 'updatedBy', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(configId) && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    match /appConfig/{docId} {
+      allow get: if isVerified() && isValidId(docId);
+      allow list: if false;
+      allow create: if isAdmin()
+        && isValidId(docId)
+        && isValidGlobalLock(incoming())
+        && incoming().id == docId
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(docId)
+        && isValidGlobalLock(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'isLocked', 'lockReason', 'lockedAt', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+  }
+}

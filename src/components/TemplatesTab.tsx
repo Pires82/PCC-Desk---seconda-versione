@@ -1,0 +1,1430 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { EmailTemplate, Order, TemplateCategoria, PlaceholderDefinition, PlaceholderGroup } from '../types';
+import {
+  DEFAULT_PLACEHOLDERS,
+  PLACEHOLDER_SOURCE_FIELDS,
+  renderEmail,
+  getDataSituazioneTrimestre,
+  calculateOrderEmailDates,
+} from '../utils/emailRenderer';
+import { triggerFileDownload } from '../utils/storage';
+import {
+  sanitizeTemplateHtml,
+  plainTextToHtml,
+  htmlToPlainText,
+  wrapEmailHtmlDocument,
+} from '../utils/htmlSanitizer';
+import {
+  Upload,
+  Download,
+  Plus,
+  Trash2,
+  Eye,
+  Check,
+  Save,
+  Send,
+  Tag,
+  Edit2,
+  RotateCcw,
+  X,
+  Bold,
+  Italic,
+  Underline,
+  Strikethrough,
+  List,
+  ListOrdered,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  AlignJustify,
+  Eraser,
+} from 'lucide-react';
+
+interface TemplatesTabProps {
+  templates: EmailTemplate[];
+  orders: Order[];
+  placeholders: PlaceholderDefinition[];
+  onSaveTemplate: (template: EmailTemplate) => void;
+  onDeleteTemplate: (templateId: string) => void;
+  onSavePlaceholders: (next: PlaceholderDefinition[]) => void;
+  onOpenSendEmail: (order: Order) => void;
+}
+
+const TEMPLATE_CATEGORIES: { id: TemplateCategoria | 'Tutti'; label: string }[] = [
+  { id: 'Tutti', label: 'Tutti i Modelli' },
+  { id: 'Avvio', label: 'Avvio' },
+  { id: 'Sollecito materiale (avvio)', label: 'Sollecito materiale (avvio)' },
+  { id: 'Sollecito materiale (mancante)', label: 'Sollecito materiale (mancante)' },
+  { id: 'Sollecito materiale (senza mandati)', label: 'Sollecito materiale (senza mandati)' },
+  { id: 'Comunicazione debito', label: 'Comunicazione debito' },
+  { id: 'Scadenza', label: 'Scadenza' },
+  { id: 'Altro', label: 'Altro' },
+];
+
+export const TemplatesTab: React.FC<TemplatesTabProps> = ({
+  templates,
+  orders,
+  placeholders,
+  onSaveTemplate,
+  onDeleteTemplate,
+  onSavePlaceholders,
+  onOpenSendEmail,
+}) => {
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
+    templates[0]?.id || ''
+  );
+  const [previewOrderId, setPreviewOrderId] = useState<string>(
+    orders[0]?.id || ''
+  );
+  const [categoryFilter, setCategoryFilter] = useState<TemplateCategoria | 'Tutti'>('Tutti');
+  const [placeholderFilter, setPlaceholderFilter] = useState<'Tutti' | PlaceholderGroup>('Tutti');
+
+  // Placeholder manager state
+  const [managePlaceholdersMode, setManagePlaceholdersMode] = useState(false);
+  const [editingPhId, setEditingPhId] = useState<string | null>(null);
+  const [phDraft, setPhDraft] = useState<{
+    tag: string;
+    label: string;
+    example: string;
+    group: PlaceholderGroup;
+    sourceField: string;
+    customValue: string;
+  }>({
+    tag: '',
+    label: '',
+    example: '',
+    group: 'Personalizzato',
+    sourceField: 'custom',
+    customValue: '',
+  });
+
+  const [editForm, setEditForm] = useState<EmailTemplate>(
+    templates[0] || {
+      id: 'TPL-NEW',
+      nome: 'Nuovo Modello',
+      descrizione: '',
+      categoria: 'Avvio',
+      oggetto: '',
+      corpo: '',
+      dataModifica: new Date().toISOString().split('T')[0],
+    }
+  );
+
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [lastFocusedField, setLastFocusedField] = useState<'oggetto' | 'corpo'>('corpo');
+  const [editorFontFamily, setEditorFontFamily] = useState<string>('Arial, sans-serif');
+  const [editorFontSize, setEditorFontSize] = useState<string>('10pt');
+  const [textColor, setTextColor] = useState<string>('#0f172a');
+  const [editorLoadKey, setEditorLoadKey] = useState<number>(0);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const subjectInputRef = useRef<HTMLInputElement>(null);
+  const bodyEditorRef = useRef<HTMLDivElement>(null);
+  const savedRangeRef = useRef<Range | null>(null);
+
+  const getInitialEditorHtml = (tpl: EmailTemplate): string => {
+    if (tpl.corpoHtml && tpl.corpoHtml.trim()) {
+      return sanitizeTemplateHtml(tpl.corpoHtml);
+    }
+    return plainTextToHtml(tpl.corpo || '', 'Arial, sans-serif', '10pt');
+  };
+
+  useEffect(() => {
+    if (!bodyEditorRef.current) return;
+    bodyEditorRef.current.innerHTML = getInitialEditorHtml(editForm);
+    savedRangeRef.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editForm.id, editorLoadKey]);
+
+  const saveEditorSelection = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !bodyEditorRef.current) return;
+    const range = sel.getRangeAt(0);
+    if (bodyEditorRef.current.contains(range.commonAncestorContainer)) {
+      savedRangeRef.current = range.cloneRange();
+    }
+  };
+
+  const restoreEditorSelection = () => {
+    const sel = window.getSelection();
+    if (!sel || !bodyEditorRef.current) return;
+    bodyEditorRef.current.focus();
+    if (savedRangeRef.current && bodyEditorRef.current.contains(savedRangeRef.current.commonAncestorContainer)) {
+      sel.removeAllRanges();
+      sel.addRange(savedRangeRef.current);
+    }
+  };
+
+  const syncEditorToForm = () => {
+    if (!bodyEditorRef.current) return;
+    const cleanHtml = sanitizeTemplateHtml(bodyEditorRef.current.innerHTML);
+    const plain = htmlToPlainText(cleanHtml);
+    setEditForm((prev) => ({
+      ...prev,
+      corpo: plain,
+      corpoHtml: cleanHtml,
+    }));
+  };
+
+  const execEditorCommand = (command: string, value?: string) => {
+    restoreEditorSelection();
+    document.execCommand('styleWithCSS', false, 'true');
+    document.execCommand(command, false, value);
+    saveEditorSelection();
+    syncEditorToForm();
+  };
+
+  const applyCssStyleToSelectionOrAll = (
+    prop: 'fontFamily' | 'fontSize' | 'color',
+    val: string,
+    applyToWholeBody = false
+  ) => {
+    if (!bodyEditorRef.current) return;
+    if (applyToWholeBody) {
+      const spans = bodyEditorRef.current.querySelectorAll('span, p, div, td, li');
+      spans.forEach((node) => {
+        const el = node as HTMLElement;
+        el.style[prop] = val;
+      });
+      bodyEditorRef.current.style[prop] = val;
+      syncEditorToForm();
+      return;
+    }
+
+    restoreEditorSelection();
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      // No text selected: apply as base style on editor and wrap future typing
+      bodyEditorRef.current.style[prop] = val;
+      syncEditorToForm();
+      return;
+    }
+
+    const range = sel.getRangeAt(0);
+    if (!bodyEditorRef.current.contains(range.commonAncestorContainer)) return;
+
+    const span = document.createElement('span');
+    span.style[prop] = val;
+    try {
+      const contents = range.extractContents();
+      // Remove conflicting inline style on nested elements for the same property
+      contents.querySelectorAll('*').forEach((child) => {
+        const h = child as HTMLElement;
+        if (h.style) h.style[prop] = '';
+      });
+      span.appendChild(contents);
+      range.insertNode(span);
+      const nextRange = document.createRange();
+      nextRange.selectNodeContents(span);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      savedRangeRef.current = nextRange.cloneRange();
+    } catch {
+      document.execCommand('styleWithCSS', false, 'true');
+      if (prop === 'color') document.execCommand('foreColor', false, val);
+    }
+    syncEditorToForm();
+  };
+
+  const handleEditorPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const htmlData = e.clipboardData.getData('text/html');
+    if (htmlData && htmlData.trim()) {
+      e.preventDefault();
+      const sanitized = sanitizeTemplateHtml(htmlData);
+      restoreEditorSelection();
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const temp = document.createElement('div');
+        temp.innerHTML = sanitized;
+        const frag = document.createDocumentFragment();
+        let lastNode: Node | null = null;
+        while (temp.firstChild) {
+          lastNode = frag.appendChild(temp.firstChild);
+        }
+        range.insertNode(frag);
+        if (lastNode) {
+          const nextRange = document.createRange();
+          nextRange.setStartAfter(lastNode);
+          nextRange.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(nextRange);
+          savedRangeRef.current = nextRange.cloneRange();
+        }
+      }
+      syncEditorToForm();
+    }
+  };
+
+  const handleSelectTemplate = (tpl: EmailTemplate) => {
+    setSelectedTemplateId(tpl.id);
+    setEditForm(tpl);
+    setEditorLoadKey((k) => k + 1);
+  };
+
+  const handleNewTemplate = () => {
+    const bodyText = `Alla cortese attenzione di: {{referenti}}
+Ente: {{nome_comune}}
+
+Gentili Referenti,
+vi comunichiamo che in merito all'allineamento per gli anni {{anni_allineare}} con ricostruzione situazione al {{data_situazione}}...
+
+DOCUMENTAZIONE RICHIESTA:
+{{materiale_mancante_elenco}}
+
+Stato materiali:
+{{materiale_inviato}}
+
+Credenziali portale:
+- Utente: {{nome_utente}}
+- Tipologia: {{tipo_credenziali}}
+
+Restiamo a vostra disposizione per chiarimenti.
+Cordiali saluti,
+Ufficio Gestione Servizi`;
+
+    const newTpl: EmailTemplate = {
+      id: `TPL-${Date.now().toString().slice(-4)}`,
+      nome: 'Nuovo Modello Personalizzato',
+      descrizione: 'Modello con segnaposto dinamici per lavorazioni e allineamenti',
+      categoria: 'Avvio',
+      oggetto: 'AVVIO: Servizio {{anni_allineare}} al {{data_situazione}} - {{nome_comune}}',
+      corpo: bodyText,
+      corpoHtml: plainTextToHtml(bodyText, 'Arial, sans-serif', '10pt'),
+      dataModifica: new Date().toISOString().split('T')[0],
+    };
+    onSaveTemplate(newTpl);
+    setSelectedTemplateId(newTpl.id);
+    setEditForm(newTpl);
+    setEditorLoadKey((k) => k + 1);
+  };
+
+  const handleDeleteTemplateClick = (tplId: string, tplNome: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (templates.length <= 1) {
+      alert('Non è possibile eliminare tutti i modelli. Deve rimanere almeno un modello configurato.');
+      return;
+    }
+    const confirmed = window.confirm(`Sei sicuro di voler eliminare definitivamente il modello "${tplNome}"?`);
+    if (!confirmed) return;
+
+    onDeleteTemplate(tplId);
+
+    // If currently selected template is deleted, select another
+    if (selectedTemplateId === tplId) {
+      const remaining = templates.filter((t) => t.id !== tplId);
+      if (remaining.length > 0) {
+        setSelectedTemplateId(remaining[0].id);
+        setEditForm(remaining[0]);
+        setEditorLoadKey((k) => k + 1);
+      }
+    }
+  };
+
+  const handleSaveCurrent = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const currentHtml = bodyEditorRef.current
+      ? sanitizeTemplateHtml(bodyEditorRef.current.innerHTML)
+      : editForm.corpoHtml;
+    const currentPlain = currentHtml ? htmlToPlainText(currentHtml) : editForm.corpo;
+    const updated: EmailTemplate = {
+      ...editForm,
+      corpo: currentPlain || editForm.corpo,
+      corpoHtml: currentHtml || editForm.corpoHtml,
+      dataModifica: new Date().toISOString().split('T')[0],
+    };
+    setEditForm(updated);
+    onSaveTemplate(updated);
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 2500);
+  };
+
+  // Upload file text (.txt or .html)
+  const handleUploadTextFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const content = event.target?.result as string;
+        const isHtmlFile = /\.html?$/i.test(file.name) || /<(div|p|span|b|strong|u|table|html|body)\b/i.test(content);
+
+        let newSubject = editForm.oggetto;
+        let newBody = content;
+        let newBodyHtml: string | undefined;
+
+        if (isHtmlFile) {
+          const cleanHtml = sanitizeTemplateHtml(content);
+          newBodyHtml = cleanHtml;
+          newBody = htmlToPlainText(cleanHtml);
+        } else {
+          // If file contains OGGETTO: ...
+          if (content.includes('---CORPO---')) {
+            const parts = content.split('---CORPO---');
+            newSubject = parts[0].replace(/OGGETTO:/i, '').trim();
+            newBody = parts[1].trim();
+          } else if (content.startsWith('OGGETTO:')) {
+            const lines = content.split(/\r?\n/);
+            newSubject = lines[0].replace(/OGGETTO:/i, '').trim();
+            newBody = lines.slice(1).join('\n').trim();
+          }
+          newBodyHtml = plainTextToHtml(newBody, 'Arial, sans-serif', '10pt');
+        }
+
+        const updated: EmailTemplate = {
+          ...editForm,
+          nome: file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' '),
+          oggetto: newSubject || editForm.oggetto,
+          corpo: newBody,
+          corpoHtml: newBodyHtml,
+          dataModifica: new Date().toISOString().split('T')[0],
+        };
+
+        setEditForm(updated);
+        setEditorLoadKey((k) => k + 1);
+        onSaveTemplate(updated);
+        alert(`File "${file.name}" caricato con successo nel modello!`);
+      } catch {
+        alert('Errore durante la lettura del file.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  // Download template as .html (preserving formatting) or .txt
+  const handleDownloadTemplateFile = () => {
+    if (editForm.corpoHtml?.trim()) {
+      const htmlContent = wrapEmailHtmlDocument(editForm.corpoHtml);
+      const filename = `${editForm.nome.replace(/[^a-zA-Z0-9_-]/g, '_')}.html`;
+      triggerFileDownload(htmlContent, filename, 'text/html;charset=utf-8');
+    } else {
+      const fileContent = `OGGETTO: ${editForm.oggetto}\r\n---CORPO---\r\n${editForm.corpo}`;
+      const filename = `${editForm.nome.replace(/[^a-zA-Z0-9_-]/g, '_')}.txt`;
+      triggerFileDownload(fileContent, filename, 'text/plain;charset=utf-8');
+    }
+  };
+
+  // Insert placeholder at cursor position in either subject or rich body
+  const insertPlaceholder = (tag: string) => {
+    if (lastFocusedField === 'oggetto') {
+      const input = subjectInputRef.current;
+      if (!input) return;
+      const start = input.selectionStart || editForm.oggetto.length;
+      const end = input.selectionEnd || editForm.oggetto.length;
+      const current = editForm.oggetto;
+      const updated = current.substring(0, start) + tag + current.substring(end);
+      setEditForm({ ...editForm, oggetto: updated });
+      setTimeout(() => {
+        input.focus();
+        input.setSelectionRange(start + tag.length, start + tag.length);
+      }, 50);
+    } else {
+      const editor = bodyEditorRef.current;
+      if (!editor) return;
+      restoreEditorSelection();
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const textNode = document.createTextNode(tag);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        savedRangeRef.current = range.cloneRange();
+      } else {
+        const textNode = document.createTextNode(tag);
+        editor.appendChild(textNode);
+      }
+      syncEditorToForm();
+    }
+  };
+
+  // Normalize tag format -> ensure {{...}}
+  const normalizePlaceholderTag = (raw: string): string => {
+    const cleaned = raw.trim().replace(/^\{+|\}+$/g, '').trim();
+    if (!cleaned) return '';
+    return `{{${cleaned}}}`;
+  };
+
+  const handleStartNewPlaceholder = () => {
+    setManagePlaceholdersMode(true);
+    setEditingPhId('__NEW__');
+    setPhDraft({
+      tag: '{{nuovo_campo}}',
+      label: 'Nuovo Segnaposto',
+      example: 'Valore personalizzato',
+      group: 'Personalizzato',
+      sourceField: 'custom',
+      customValue: '',
+    });
+  };
+
+  const handleStartEditPlaceholder = (ph: PlaceholderDefinition) => {
+    setManagePlaceholdersMode(true);
+    setEditingPhId(ph.id);
+    setPhDraft({
+      tag: ph.tag,
+      label: ph.label,
+      example: ph.example || '',
+      group: ph.group,
+      sourceField: ph.sourceField || 'custom',
+      customValue: ph.customValue || '',
+    });
+  };
+
+  const handleSavePlaceholderDraft = () => {
+    const formattedTag = normalizePlaceholderTag(phDraft.tag);
+    if (!formattedTag) {
+      alert('Inserisci un nome valido per il tag del segnaposto.');
+      return;
+    }
+    const cleanLabel = phDraft.label.trim() || formattedTag;
+
+    if (editingPhId === '__NEW__') {
+      const created: PlaceholderDefinition = {
+        id: `PH-${Date.now().toString().slice(-6)}`,
+        tag: formattedTag,
+        label: cleanLabel,
+        example: phDraft.example.trim() || phDraft.customValue.trim() || 'Esempio',
+        group: phDraft.group,
+        sourceField: phDraft.sourceField,
+        customValue: phDraft.sourceField === 'custom' ? phDraft.customValue : '',
+      };
+      onSavePlaceholders([...placeholders, created]);
+    } else if (editingPhId) {
+      const next = placeholders.map((p) =>
+        p.id === editingPhId
+          ? {
+              ...p,
+              tag: formattedTag,
+              label: cleanLabel,
+              example: phDraft.example.trim(),
+              group: phDraft.group,
+              sourceField: phDraft.sourceField,
+              customValue: phDraft.sourceField === 'custom' ? phDraft.customValue : '',
+            }
+          : p
+      );
+      onSavePlaceholders(next);
+    }
+    setEditingPhId(null);
+  };
+
+  const handleDeletePlaceholder = (ph: PlaceholderDefinition) => {
+    if (!confirm(`Vuoi eliminare definitivamente il segnaposto "${ph.tag}" (${ph.label})?`)) {
+      return;
+    }
+    onSavePlaceholders(placeholders.filter((p) => p.id !== ph.id));
+    if (editingPhId === ph.id) setEditingPhId(null);
+  };
+
+  const handleRestoreDefaultPlaceholders = () => {
+    if (!confirm('Vuoi ripristinare tutti i segnaposto predefiniti originali?')) {
+      return;
+    }
+    onSavePlaceholders(DEFAULT_PLACEHOLDERS);
+    setEditingPhId(null);
+  };
+
+  const DYNAMIC_DATE_PH_IDS = ['PH-23', 'PH-24', 'PH-25', 'PH-26', 'PH-27', 'PH-28', 'PH-29', 'PH-30'];
+  const missingDynamicPlaceholders = DEFAULT_PLACEHOLDERS.filter(
+    (defPh) => DYNAMIC_DATE_PH_IDS.includes(defPh.id) && !placeholders.some((p) => p.tag === defPh.tag)
+  );
+
+  const handleAddMissingDynamicPlaceholders = () => {
+    if (missingDynamicPlaceholders.length === 0) return;
+    onSavePlaceholders([...placeholders, ...missingDynamicPlaceholders]);
+  };
+
+  // Filter templates by category
+  const filteredTemplates = templates.filter((t) => {
+    if (categoryFilter === 'Tutti') return true;
+    return t.categoria === categoryFilter;
+  });
+
+  // Filter placeholders
+  const filteredPlaceholders = placeholders.filter((ph) => {
+    if (placeholderFilter === 'Tutti') return true;
+    return ph.group === placeholderFilter;
+  });
+
+  // Order for live preview
+  const selectedOrder = orders.find((o) => o.id === previewOrderId) || orders[0];
+  const previewDates = selectedOrder ? calculateOrderEmailDates(selectedOrder) : null;
+  const renderedPreview = selectedOrder
+    ? renderEmail(editForm, selectedOrder, placeholders)
+    : {
+        to: '',
+        subject: editForm.oggetto,
+        body: editForm.corpo,
+        bodyHtml: editForm.corpoHtml ? sanitizeTemplateHtml(editForm.corpoHtml) : undefined,
+      };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Banner / Explainer */}
+      <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">
+            Modelli Email e Gestione Segnaposto Dinamici
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Crea, modifica ed elimina modelli per ogni categoria. Inserisci i segnaposto con un clic (compresa la data situazione al 31/03, 30/06, 30/09, 31/12).
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <input
+            type="file"
+            ref={fileInputRef}
+            accept=".txt,.html"
+            className="hidden"
+            onChange={handleUploadTextFile}
+          />
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition cursor-pointer"
+            title="Carica un file .txt o .html dal computer mantenendo la formattazione"
+          >
+            <Upload className="w-3.5 h-3.5 text-slate-500" />
+            <span>Carica .html / .txt</span>
+          </button>
+
+          <button
+            onClick={handleDownloadTemplateFile}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition cursor-pointer"
+            title="Scarica il modello attuale mantenendo la formattazione originale"
+          >
+            <Download className="w-3.5 h-3.5 text-slate-500" />
+            <span>{editForm.corpoHtml ? 'Scarica .html' : 'Scarica .txt'}</span>
+          </button>
+
+          <button
+            onClick={handleNewTemplate}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition shadow-xs"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Nuovo Modello</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Workspace: 2-column layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Column: Template Selector List (4 cols) */}
+        <div className="lg:col-span-4 bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden flex flex-col">
+          <div className="p-3.5 border-b border-slate-100 bg-slate-50/70">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                Modelli Disponibili ({filteredTemplates.length})
+              </span>
+              <span className="text-[10px] text-slate-400 font-mono">
+                Totale: {templates.length}
+              </span>
+            </div>
+
+            {/* Category Filter Pills */}
+            <div className="flex items-center gap-1 overflow-x-auto pb-1 scrollbar-thin">
+              {TEMPLATE_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat.id)}
+                  className={`px-2 py-0.5 text-[10px] font-semibold rounded-md whitespace-nowrap transition cursor-pointer ${
+                    categoryFilter === cat.id
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'bg-white text-slate-600 hover:bg-slate-200/80 border border-slate-200'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="divide-y divide-slate-100 max-h-[620px] overflow-y-auto">
+            {filteredTemplates.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400">
+                Nessun modello trovato in questa categoria.
+              </div>
+            ) : (
+              filteredTemplates.map((tpl) => {
+                const isSelected = tpl.id === selectedTemplateId;
+                return (
+                  <div
+                    key={tpl.id}
+                    onClick={() => handleSelectTemplate(tpl)}
+                    className={`p-3.5 cursor-pointer transition-colors group relative ${
+                      isSelected
+                        ? 'bg-blue-50/70 border-l-3 border-blue-600'
+                        : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <h4 className="text-xs font-bold text-slate-900 leading-snug">
+                        {tpl.nome}
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteTemplateClick(tpl.id, tpl.nome, e)}
+                        className="text-slate-300 hover:text-rose-600 p-1 rounded-md hover:bg-rose-50 transition cursor-pointer"
+                        title={`Elimina modello "${tpl.nome}"`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                      <span className="inline-block px-1.5 py-0.5 text-[10px] font-bold rounded-sm bg-blue-100/80 text-blue-800 border border-blue-200">
+                        {tpl.categoria}
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        {tpl.id}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] text-slate-500 line-clamp-2 mt-1.5">
+                      {tpl.descrizione || tpl.oggetto}
+                    </p>
+
+                    <div className="text-[10px] text-slate-400 mt-2 font-mono flex items-center justify-between">
+                      <span>Modificato: {tpl.dataModifica}</span>
+                      {isSelected && (
+                        <span className="text-blue-600 font-semibold text-[10px]">
+                          Attivo in editor ✓
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Right Column: Editor & Live Preview (8 cols) */}
+        <div className="lg:col-span-8 space-y-6">
+          {/* Template Editor */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <span>Modifica Modello:</span>
+                  <span className="text-blue-700">{editForm.nome}</span>
+                </h3>
+                <span className="text-xs text-slate-400 font-mono">{editForm.id}</span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={(e) => handleDeleteTemplateClick(editForm.id, editForm.nome, e)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition cursor-pointer"
+                  title="Elimina questo modello"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Elimina</span>
+                </button>
+
+                {savedNotice && (
+                  <span className="text-xs text-emerald-600 font-medium flex items-center gap-1">
+                    <Check className="w-3.5 h-3.5" /> Salvato!
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleSaveCurrent()}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition shadow-xs cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Salva Modifiche</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Nome del Modello
+                </label>
+                <input
+                  type="text"
+                  value={editForm.nome}
+                  onChange={(e) => setEditForm({ ...editForm, nome: e.target.value })}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Categoria (7 Categorie Richieste)
+                </label>
+                <select
+                  value={editForm.categoria}
+                  onChange={(e) =>
+                    setEditForm({
+                      ...editForm,
+                      categoria: e.target.value as TemplateCategoria,
+                    })
+                  }
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white font-medium"
+                >
+                  <option value="Avvio">Avvio</option>
+                  <option value="Sollecito materiale (avvio)">Sollecito materiale (avvio)</option>
+                  <option value="Sollecito materiale (mancante)">Sollecito materiale (mancante)</option>
+                  <option value="Sollecito materiale (senza mandati)">Sollecito materiale (senza mandati)</option>
+                  <option value="Comunicazione debito">Comunicazione debito</option>
+                  <option value="Scadenza">Scadenza</option>
+                  <option value="Altro">Altro</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Descrizione o Note Operative
+              </label>
+              <input
+                type="text"
+                value={editForm.descrizione}
+                onChange={(e) => setEditForm({ ...editForm, descrizione: e.target.value })}
+                placeholder="es. Usato per sollecitare i dati alla chiusura della situazione trimestrale..."
+                className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              />
+            </div>
+
+            {/* Oggetto Email */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Oggetto Email (Supporta tutti i segnaposto)
+                </label>
+                {lastFocusedField === 'oggetto' && (
+                  <span className="text-[10px] text-blue-600 font-semibold">
+                    ← I segnaposto cliccati andranno qui
+                  </span>
+                )}
+              </div>
+              <input
+                ref={subjectInputRef}
+                type="text"
+                value={editForm.oggetto}
+                onFocus={() => setLastFocusedField('oggetto')}
+                onChange={(e) => setEditForm({ ...editForm, oggetto: e.target.value })}
+                className="w-full px-3 py-2 text-xs font-medium border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              />
+            </div>
+
+            {/* Placeholder Insertion & Management Toolbar */}
+            <div className="bg-slate-50 p-3.5 rounded-lg border border-slate-200 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                  <Tag className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Segnaposto ({placeholders.length}):</span>
+                  <span className="text-[10px] text-slate-500 font-normal">
+                    (Clicca per inserire in {lastFocusedField === 'oggetto' ? 'Oggetto' : 'Corpo'})
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {missingDynamicPlaceholders.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleAddMissingDynamicPlaceholders}
+                      title="Aggiungi automaticamente i nuovi segnaposto per date 003, non pagate e blocchi dinamici senza modificare i tuoi segnaposto esistenti"
+                      className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-md bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Aggiungi date dinamiche ({missingDynamicPlaceholders.length})</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleStartNewPlaceholder}
+                    className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-md bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Nuovo Segnaposto</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManagePlaceholdersMode((v) => !v);
+                      setEditingPhId(null);
+                    }}
+                    className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-md border cursor-pointer ${
+                      managePlaceholdersMode
+                        ? 'bg-amber-100 text-amber-900 border-amber-300'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Edit2 className="w-3 h-3" />
+                    <span>{managePlaceholdersMode ? 'Fine Modifiche' : 'Modifica / Elimina'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRestoreDefaultPlaceholders}
+                    title="Ripristina segnaposto predefiniti"
+                    className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded-md bg-white text-slate-500 hover:text-slate-800 border border-slate-200 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Ripristina</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Filter pills */}
+              <div className="flex items-center gap-1 flex-wrap">
+                {(['Tutti', 'Periodo', 'Ente', 'Referenti', 'Contatti', 'Accesso', 'Materiale', 'Avanzamento', 'Note', 'Personalizzato'] as const).map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setPlaceholderFilter(g)}
+                    className={`px-2 py-0.5 text-[10px] font-semibold rounded-md transition cursor-pointer ${
+                      placeholderFilter === g
+                        ? 'bg-slate-800 text-white'
+                        : 'bg-white text-slate-600 hover:bg-slate-200 border border-slate-200'
+                    }`}
+                  >
+                    {g === 'Periodo' ? 'Periodo / Fotografia' : g}
+                  </button>
+                ))}
+              </div>
+
+              {/* Create / Edit Placeholder Form */}
+              {editingPhId && (
+                <div className="p-3 bg-white rounded-lg border border-blue-300 shadow-xs space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-900">
+                      {editingPhId === '__NEW__' ? 'Crea Nuovo Segnaposto' : `Modifica Segnaposto ${phDraft.tag}`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPhId(null)}
+                      className="text-slate-400 hover:text-slate-700 p-0.5"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                        Tag (es. {'{{mio_tag}}'})
+                      </label>
+                      <input
+                        type="text"
+                        value={phDraft.tag}
+                        onChange={(e) => setPhDraft({ ...phDraft, tag: e.target.value })}
+                        placeholder="{{nome_tag}}"
+                        className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                        Etichetta descrittiva
+                      </label>
+                      <input
+                        type="text"
+                        value={phDraft.label}
+                        onChange={(e) => setPhDraft({ ...phDraft, label: e.target.value })}
+                        placeholder="Descrizione breve..."
+                        className="w-full px-2 py-1 text-xs border border-slate-300 rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                        Gruppo
+                      </label>
+                      <select
+                        value={phDraft.group}
+                        onChange={(e) =>
+                          setPhDraft({ ...phDraft, group: e.target.value as PlaceholderGroup })
+                        }
+                        className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white"
+                      >
+                        <option value="Ente">Ente</option>
+                        <option value="Periodo">Periodo</option>
+                        <option value="Referenti">Referenti</option>
+                        <option value="Contatti">Contatti</option>
+                        <option value="Accesso">Accesso</option>
+                        <option value="Materiale">Materiale</option>
+                        <option value="Avanzamento">Avanzamento</option>
+                        <option value="Note">Note</option>
+                        <option value="Personalizzato">Personalizzato</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                        Valore Dinamico Collegato
+                      </label>
+                      <select
+                        value={phDraft.sourceField}
+                        onChange={(e) => setPhDraft({ ...phDraft, sourceField: e.target.value })}
+                        className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white"
+                      >
+                        {PLACEHOLDER_SOURCE_FIELDS.map((sf) => (
+                          <option key={sf.id} value={sf.id}>
+                            {sf.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {phDraft.sourceField === 'custom' ? (
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                          Testo Fisso Inserito nell'Email
+                        </label>
+                        <input
+                          type="text"
+                          value={phDraft.customValue}
+                          onChange={(e) => setPhDraft({ ...phDraft, customValue: e.target.value })}
+                          placeholder="Testo sostituito automaticamente..."
+                          className="w-full px-2 py-1 text-xs border border-slate-300 rounded"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                          Esempio (tooltip)
+                        </label>
+                        <input
+                          type="text"
+                          value={phDraft.example}
+                          onChange={(e) => setPhDraft({ ...phDraft, example: e.target.value })}
+                          placeholder="Esempio..."
+                          className="w-full px-2 py-1 text-xs border border-slate-300 rounded"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingPhId(null)}
+                      className="px-2.5 py-1 text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
+                    >
+                      Annulla
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSavePlaceholderDraft}
+                      className="px-3 py-1 text-[11px] font-bold bg-blue-600 hover:bg-blue-700 text-white rounded cursor-pointer"
+                    >
+                      Salva Segnaposto
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Tag Pills */}
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {filteredPlaceholders.map((ph) => {
+                  const isSmartDateTag = [
+                    '{{data_situazione}}',
+                    '{{data_fotografia}}',
+                    '{{data_non_pagate}}',
+                    '{{data_003_da}}',
+                    '{{data_003_a}}',
+                    '{{periodo_003}}',
+                    '{{nota_arretrati_pre_2019}}',
+                  ].includes(ph.tag);
+                  const isDynamicBlockTag = [
+                    '{{richiesta_materiale_avvio}}',
+                    '{{richiesta_materiale_mancante}}',
+                  ].includes(ph.tag);
+                  return (
+                    <div
+                      key={ph.id}
+                      className={`inline-flex items-center rounded-md border shadow-2xs overflow-hidden ${
+                        isDynamicBlockTag
+                          ? 'bg-blue-50 border-blue-300 ring-1 ring-blue-400/40'
+                          : isSmartDateTag
+                          ? 'bg-amber-50 border-amber-300 ring-1 ring-amber-400/40'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => insertPlaceholder(ph.tag)}
+                        title={`Inserisci ${ph.tag} (${ph.label}${ph.customValue ? ` → "${ph.customValue}"` : ` - es. ${ph.example}`})`}
+                        className={`px-2 py-1 text-[11px] font-mono transition cursor-pointer flex items-center gap-1 ${
+                          isDynamicBlockTag
+                            ? 'hover:bg-blue-100 text-blue-900 font-bold'
+                            : isSmartDateTag
+                            ? 'hover:bg-amber-100 text-amber-900 font-bold'
+                            : 'hover:bg-blue-50 text-slate-800 hover:text-blue-700'
+                        }`}
+                      >
+                        <span>{ph.tag}</span>
+                        {ph.sourceField === 'custom' && (
+                          <span className="text-[9px] bg-indigo-100 text-indigo-800 px-1 rounded font-sans font-semibold">
+                            Pers.
+                          </span>
+                        )}
+                      </button>
+
+                      {managePlaceholdersMode && (
+                        <div className="flex items-center border-l border-slate-200 bg-slate-50 px-0.5">
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditPlaceholder(ph)}
+                            title={`Modifica ${ph.tag}`}
+                            className="p-1 text-slate-500 hover:text-blue-700 cursor-pointer"
+                          >
+                            <Edit2 className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePlaceholder(ph)}
+                            title={`Elimina ${ph.tag}`}
+                            className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="text-[10px] text-slate-500 pt-1 border-t border-slate-200/80 flex items-center gap-2">
+                <span className="font-semibold text-slate-700">Consiglio:</span>
+                <span>
+                  Usa <code>{'{{data_situazione}}'}</code> per inserire automaticamente la data di ricostruzione (31/03, 30/06, 30/09, 31/12). Clicca <strong>Modifica / Elimina</strong> per personalizzare o rimuovere qualsiasi segnaposto.
+                </span>
+              </div>
+            </div>
+
+            {/* Corpo Email Rich Editor */}
+            <div>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Corpo del Messaggio (Editor Formattazione Originale: Carattere, Dimensione, Grassetto, Sottolineato, Incolla da Word/Outlook)
+                </label>
+                {lastFocusedField === 'corpo' && (
+                  <span className="text-[10px] text-blue-600 font-semibold">
+                    ← I segnaposto cliccati andranno qui
+                  </span>
+                )}
+              </div>
+
+              {/* Formatting Toolbar */}
+              <div className="flex flex-wrap items-center gap-1.5 p-2 bg-slate-50 border border-slate-300 border-b-0 rounded-t-lg">
+                {/* Font Family */}
+                <select
+                  value={editorFontFamily}
+                  onChange={(e) => {
+                    const nextFont = e.target.value;
+                    setEditorFontFamily(nextFont);
+                    applyCssStyleToSelectionOrAll('fontFamily', nextFont, false);
+                  }}
+                  title="Carattere (Font)"
+                  className="px-2 py-1 text-[11px] border border-slate-300 rounded bg-white font-medium text-slate-800 cursor-pointer"
+                >
+                  <option value="Arial, sans-serif">Arial</option>
+                  <option value="Calibri, sans-serif">Calibri</option>
+                  <option value="Verdana, sans-serif">Verdana</option>
+                  <option value="Tahoma, sans-serif">Tahoma</option>
+                  <option value="Segoe UI, sans-serif">Segoe UI</option>
+                  <option value="'Times New Roman', serif">Times New Roman</option>
+                  <option value="Georgia, serif">Georgia</option>
+                  <option value="'Courier New', monospace">Courier New</option>
+                </select>
+
+                {/* Font Size */}
+                <select
+                  value={editorFontSize}
+                  onChange={(e) => {
+                    const nextSize = e.target.value;
+                    setEditorFontSize(nextSize);
+                    applyCssStyleToSelectionOrAll('fontSize', nextSize, false);
+                  }}
+                  title="Dimensione carattere (pt)"
+                  className="px-2 py-1 text-[11px] border border-slate-300 rounded bg-white font-mono font-semibold text-slate-800 cursor-pointer"
+                >
+                  <option value="8pt">8 pt</option>
+                  <option value="9pt">9 pt</option>
+                  <option value="10pt">10 pt</option>
+                  <option value="11pt">11 pt</option>
+                  <option value="12pt">12 pt</option>
+                  <option value="14pt">14 pt</option>
+                  <option value="16pt">16 pt</option>
+                  <option value="18pt">18 pt</option>
+                  <option value="24pt">24 pt</option>
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyCssStyleToSelectionOrAll('fontFamily', editorFontFamily, true);
+                    applyCssStyleToSelectionOrAll('fontSize', editorFontSize, true);
+                  }}
+                  title={`Imposta tutto il testo del modello in ${editorFontFamily.split(',')[0]} ${editorFontSize}`}
+                  className="px-2 py-1 text-[10px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded cursor-pointer"
+                >
+                  Applica a tutto
+                </button>
+
+                <span className="h-4 w-px bg-slate-300 mx-0.5" />
+
+                {/* Bold / Italic / Underline / Strike */}
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => execEditorCommand('bold')}
+                  title="Grassetto (Ctrl+B)"
+                  className="p-1.5 text-slate-700 hover:bg-white hover:text-slate-950 border border-transparent hover:border-slate-300 rounded cursor-pointer"
+                >
+                  <Bold className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => execEditorCommand('italic')}
+                  title="Corsivo (Ctrl+I)"
+                  className="p-1.5 text-slate-700 hover:bg-white hover:text-slate-950 border border-transparent hover:border-slate-300 rounded cursor-pointer"
+                >
+                  <Italic className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => execEditorCommand('underline')}
+                  title="Sottolineato (Ctrl+U)"
+                  className="p-1.5 text-slate-700 hover:bg-white hover:text-slate-950 border border-transparent hover:border-slate-300 rounded cursor-pointer"
+                >
+                  <Underline className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => execEditorCommand('strikeThrough')}
+                  title="Barrato"
+                  className="p-1.5 text-slate-700 hover:bg-white hover:text-slate-950 border border-transparent hover:border-slate-300 rounded cursor-pointer"
+                >
+                  <Strikethrough className="w-3.5 h-3.5" />
+                </button>
+
+                {/* Text Color */}
+                <label
+                  title="Colore testo"
+                  className="flex items-center gap-1 px-1.5 py-0.5 border border-slate-300 rounded bg-white cursor-pointer"
+                >
+                  <span className="text-[10px] font-bold" style={{ color: textColor }}>
+                    A
+                  </span>
+                  <input
+                    type="color"
+                    value={textColor}
+                    onChange={(e) => {
+                      const c = e.target.value;
+                      setTextColor(c);
+                      applyCssStyleToSelectionOrAll('color', c, false);
+                    }}
+                    className="w-4 h-4 border-0 p-0 bg-transparent cursor-pointer"
+                  />
+                </label>
+
+                <span className="h-4 w-px bg-slate-300 mx-0.5" />
+
+                {/* Lists & Alignment */}
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => execEditorCommand('insertUnorderedList')}
+                  title="Elenco puntato"
+                  className="p-1.5 text-slate-700 hover:bg-white border border-transparent hover:border-slate-300 rounded cursor-pointer"
+                >
+                  <List className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => execEditorCommand('insertOrderedList')}
+                  title="Elenco numerato"
+                  className="p-1.5 text-slate-700 hover:bg-white border border-transparent hover:border-slate-300 rounded cursor-pointer"
+                >
+                  <ListOrdered className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => execEditorCommand('justifyLeft')}
+                  title="Allinea a sinistra"
+                  className="p-1.5 text-slate-700 hover:bg-white border border-transparent hover:border-slate-300 rounded cursor-pointer"
+                >
+                  <AlignLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => execEditorCommand('justifyCenter')}
+                  title="Centra testo"
+                  className="p-1.5 text-slate-700 hover:bg-white border border-transparent hover:border-slate-300 rounded cursor-pointer"
+                >
+                  <AlignCenter className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => execEditorCommand('justifyRight')}
+                  title="Allinea a destra"
+                  className="p-1.5 text-slate-700 hover:bg-white border border-transparent hover:border-slate-300 rounded cursor-pointer"
+                >
+                  <AlignRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => execEditorCommand('justifyFull')}
+                  title="Giustifica"
+                  className="p-1.5 text-slate-700 hover:bg-white border border-transparent hover:border-slate-300 rounded cursor-pointer"
+                >
+                  <AlignJustify className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => execEditorCommand('removeFormat')}
+                  title="Rimuovi formattazione selezione"
+                  className="p-1.5 text-slate-500 hover:bg-white hover:text-rose-600 border border-transparent hover:border-slate-300 rounded cursor-pointer"
+                >
+                  <Eraser className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* ContentEditable Rich Text Surface */}
+              <div
+                ref={bodyEditorRef}
+                contentEditable
+                suppressContentEditableWarning
+                onFocus={() => {
+                  setLastFocusedField('corpo');
+                  saveEditorSelection();
+                }}
+                onKeyUp={saveEditorSelection}
+                onMouseUp={saveEditorSelection}
+                onBlur={saveEditorSelection}
+                onInput={() => {
+                  saveEditorSelection();
+                  syncEditorToForm();
+                }}
+                onPaste={handleEditorPaste}
+                style={{
+                  fontFamily: editorFontFamily,
+                  fontSize: editorFontSize,
+                  lineHeight: 1.5,
+                }}
+                className="w-full min-h-[260px] max-h-[460px] overflow-y-auto px-4 py-3 bg-white text-slate-900 border border-slate-300 rounded-b-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                Puoi incollare direttamente testo formattato da Microsoft Word o Outlook (es. tutto in Arial 10 con parole in{' '}
+                <strong className="underline">grassetto sottolineato</strong>): lo stile originale verrà conservato esattamente.
+              </p>
+            </div>
+          </div>
+
+          {/* Live Rendered Preview Panel with real data selector */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Eye className="w-4 h-4 text-blue-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Anteprima Dinamica con Dati Reali del Gestionale
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-500 font-medium">Testa con Comune:</span>
+                <select
+                  value={previewOrderId}
+                  onChange={(e) => setPreviewOrderId(e.target.value)}
+                  className="px-2.5 py-1 text-xs border border-slate-200 rounded-md bg-white text-slate-800 font-medium focus:outline-hidden"
+                >
+                  {orders.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.nomeComune} (Situazione: {getDataSituazioneTrimestre(o.trimestre, o.annoCompetenza)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Preview Box styled like an email client message */}
+            <div className="bg-slate-50/60 rounded-lg border border-slate-200 overflow-hidden text-xs">
+              <div className="p-3 border-b border-slate-200 bg-white space-y-1.5">
+                <div className="flex items-center gap-2 text-slate-600">
+                  <span className="text-slate-400 font-medium w-16">A:</span>
+                  <span className="font-mono text-slate-900 font-medium">
+                    {renderedPreview.to || 'nessuna-email@comune.it'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 text-slate-600">
+                  <span className="text-slate-400 font-medium w-16">Oggetto:</span>
+                  <span className="font-semibold text-slate-900">
+                    {renderedPreview.subject}
+                  </span>
+                </div>
+              </div>
+
+              {renderedPreview.bodyHtml ? (
+                <div
+                  className="p-4 bg-white text-slate-900 min-h-[160px] [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6"
+                  style={{ fontFamily: 'Arial, sans-serif', fontSize: '10pt', lineHeight: 1.5 }}
+                  dangerouslySetInnerHTML={{ __html: renderedPreview.bodyHtml }}
+                />
+              ) : (
+                <div className="p-4 bg-white font-sans text-slate-800 whitespace-pre-wrap leading-relaxed min-h-[160px]">
+                  {renderedPreview.body}
+                </div>
+              )}
+            </div>
+
+            {/* Test Action & Calculated Dates Strip */}
+            {selectedOrder && previewDates && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2">
+                <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-600">
+                  <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200">
+                    Non pagate al <strong className="text-slate-900 font-mono">{previewDates.dataNonPagate}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-900">
+                    003 <strong className="font-mono">{previewDates.periodo003}</strong>
+                  </span>
+                  {previewDates.hasPre2019Arrears && (
+                    <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 font-semibold">
+                      Esenti &lt;2019
+                    </span>
+                  )}
+                  {previewDates.includePreviousQuarters && (
+                    <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-900 font-semibold">
+                      Include trimestri prec.
+                    </span>
+                  )}
+                </div>
+                <button
+                  onClick={() => onOpenSendEmail(selectedOrder)}
+                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition cursor-pointer shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Prepara con Outlook per {selectedOrder.nomeComune}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

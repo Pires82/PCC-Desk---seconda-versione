@@ -1,0 +1,1389 @@
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, GoogleAuthProvider, User } from 'firebase/auth';
+import {
+  auth,
+  googleProvider,
+  setDriveAccessTokenInMemory,
+  clearAllDriveAccessTokensFromMemory,
+  connectGoogleDriveAccountPopup,
+  getDriveAccessTokenFromMemory,
+} from './firebase';
+import {
+  ensureUserWorkspace,
+  migrateLocalDataToCloudIfNeeded,
+  subscribeUserOrders,
+  subscribeUserTemplates,
+  subscribeUserRules,
+  subscribeUserLogs,
+  subscribeUserPlaceholders,
+  subscribeUserDriveTargets,
+  subscribeUserSecurityConfig,
+  subscribeGlobalLock,
+  upsertOrderInCloud,
+  batchSyncImportedOrdersInCloud,
+  deleteOrderInCloud,
+  upsertTemplateInCloud,
+  deleteTemplateInCloud,
+  upsertRuleInCloud,
+  deleteRuleInCloud,
+  batchUpsertRulesInCloud,
+  addLogInCloud,
+  clearLogsInCloud,
+  replaceAllPlaceholdersInCloud,
+  upsertDriveTargetInCloud,
+  deleteDriveTargetInCloud,
+  saveSecurityConfigInCloud,
+  saveGlobalLockInCloud,
+  sanitizeDocId,
+} from './services/firestoreSync';
+import {
+  syncWorkbookToGoogleDriveAccount,
+  isTargetOverwriteConfirmed,
+  markTargetOverwriteConfirmed,
+  pickLocalPlatformExcelFile,
+  writeWorkbookToLocalHandle,
+  LocalFileSyncHandle,
+} from './services/driveSync';
+import { ImportMergeMode } from './components/ImportExcelModal';
+import {
+  loadOrders,
+  saveOrders,
+  loadTemplates,
+  saveTemplates,
+  loadRules,
+  saveRules,
+  loadLogs,
+  saveLogs,
+  loadPlaceholders,
+  savePlaceholders,
+  loadDriveTargets,
+  saveDriveTargets,
+  loadSecurityConfig,
+  saveSecurityConfig,
+  loadOutlookSenderEmail,
+  saveOutlookSenderEmail,
+} from './utils/storage';
+import {
+  Order,
+  EmailTemplate,
+  AutomationRule,
+  EmailLog,
+  QueuedEmail,
+  Trimestre,
+  PlaceholderDefinition,
+  DriveSyncTarget,
+  SecurityConfig,
+} from './types';
+import {
+  cleanComuneName,
+  advanceYearRange,
+} from './utils/emailRenderer';
+import { isVerifiedGoogleAdmin, MASTER_ADMIN_EMAIL } from './utils/security';
+import { Navbar, ActiveTab } from './components/Navbar';
+import { OrdersTab } from './components/OrdersTab';
+import { TemplatesTab } from './components/TemplatesTab';
+import { AutomationTab } from './components/AutomationTab';
+import { PythonAppTab } from './components/PythonAppTab';
+import { LogsTab } from './components/LogsTab';
+import { OrderModal } from './components/OrderModal';
+import { SendEmailModal } from './components/SendEmailModal';
+import { RuleModal } from './components/RuleModal';
+import { NewPeriodModal } from './components/NewPeriodModal';
+import { StatsTab } from './components/StatsTab';
+import { ComuneDetailModal } from './components/ComuneDetailModal';
+import { LockScreen } from './components/LockScreen';
+import { AdminSecurityModal } from './components/AdminSecurityModal';
+import { DriveSyncModal } from './components/DriveSyncModal';
+import { GuideTab } from './components/GuideTab';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { trackOrderChanges, formatNowIT } from './utils/diaryTracker';
+
+import {
+  checkServiceCoversYear,
+  determineTargetQuarterFromAcquisition,
+  createCleanMaterial,
+  stripArretratiFromYearRange,
+} from './utils/rolloverEngine';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('ordini');
+
+  // Application Data States
+  const [orders, setOrders] = useState<Order[]>(() => loadOrders());
+  const [templates, setTemplates] = useState<EmailTemplate[]>(() => loadTemplates());
+  const [rules, setRules] = useState<AutomationRule[]>(() => loadRules());
+  const [logs, setLogs] = useState<EmailLog[]>(() => loadLogs());
+  const [placeholders, setPlaceholders] = useState<PlaceholderDefinition[]>(() => loadPlaceholders());
+  const [driveTargets, setDriveTargets] = useState<DriveSyncTarget[]>(() => loadDriveTargets());
+  const [localHandles, setLocalHandles] = useState<LocalFileSyncHandle[]>([]);
+  const [isSyncingDrive, setIsSyncingDrive] = useState(false);
+
+  const [securityConfig, setSecurityConfig] = useState<SecurityConfig>(() => loadSecurityConfig());
+  const [globalLock, setGlobalLock] = useState<{
+    isLocked: boolean;
+    lockReason?: string;
+    lockedAt?: string;
+  } | null>(null);
+  const [isSessionUnlocked, setIsSessionUnlocked] = useState<boolean>(() => {
+    const initial = loadSecurityConfig();
+    return !(initial.accessPasswordEnabled || initial.isLocked);
+  });
+  const hasUnlockedSessionRef = useRef<boolean>(false);
+
+  const [queuedEmails, setQueuedEmails] = useState<QueuedEmail[]>([]);
+  const [outlookSenderEmail, setOutlookSenderEmail] = useState<string>(() => loadOutlookSenderEmail());
+
+  // Undo History Stack (for Ctrl+Z & Undo button)
+  const [undoStack, setUndoStack] = useState<Order[][]>([]);
+
+  // Period management states (Current Year and Current Quarter)
+  const [currentYear, setCurrentYear] = useState<number>(2026);
+  const [currentQuarter, setCurrentQuarter] = useState<Trimestre>('T1_APRILE');
+  const [periodNotification, setPeriodNotification] = useState<{ message: string; sub?: string } | null>(null);
+
+  // Firebase Cloud Real-Time Sync states
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<'local' | 'connecting' | 'synced' | 'error'>('local');
+  const cloudOrderIdsRef = useRef<Set<string>>(new Set());
+  const cloudTemplateIdsRef = useRef<Set<string>>(new Set());
+  const cloudRuleIdsRef = useRef<Set<string>>(new Set());
+  const cloudLogIdsRef = useRef<Set<string>>(new Set());
+  const cloudPlaceholderIdsRef = useRef<Set<string>>(new Set());
+  const cloudDriveTargetIdsRef = useRef<Set<string>>(new Set());
+  const cloudSecurityExistsRef = useRef<boolean>(false);
+
+  // Modals States
+  const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+
+  const [isSendEmailModalOpen, setIsSendEmailModalOpen] = useState(false);
+  const [sendEmailTargetOrder, setSendEmailTargetOrder] = useState<Order | null>(null);
+
+  const [isRuleModalOpen, setIsRuleModalOpen] = useState(false);
+  const [editingRule, setEditingRule] = useState<AutomationRule | null>(null);
+
+  const [isNewPeriodModalOpen, setIsNewPeriodModalOpen] = useState(false);
+  const [isAdminSecurityModalOpen, setIsAdminSecurityModalOpen] = useState(false);
+  const [isDriveSyncModalOpen, setIsDriveSyncModalOpen] = useState(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+
+  const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
+  const detailOrder = orders.find((o) => o.id === detailOrderId) || null;
+
+  // Sync to local storage (offline/local backup)
+  useEffect(() => {
+    saveOrders(orders);
+  }, [orders]);
+
+  useEffect(() => {
+    saveTemplates(templates);
+  }, [templates]);
+
+  useEffect(() => {
+    saveRules(rules);
+  }, [rules]);
+
+  useEffect(() => {
+    saveLogs(logs);
+  }, [logs]);
+
+  useEffect(() => {
+    savePlaceholders(placeholders);
+  }, [placeholders]);
+
+  useEffect(() => {
+    saveDriveTargets(driveTargets);
+  }, [driveTargets]);
+
+  useEffect(() => {
+    saveSecurityConfig(securityConfig);
+  }, [securityConfig]);
+
+  useEffect(() => {
+    saveOutlookSenderEmail(outlookSenderEmail);
+  }, [outlookSenderEmail]);
+
+  // Undo History Helpers
+  const pushUndoSnapshot = useCallback((snapshot: Order[]) => {
+    setUndoStack((prev) => [snapshot.map((o) => ({ ...o })), ...prev].slice(0, 15));
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const [previousSnapshot, ...rest] = undoStack;
+    setUndoStack(rest);
+    setOrders(previousSnapshot);
+
+    if (cloudUser) {
+      const uid = cloudUser.uid;
+      const prevIds = new Set(previousSnapshot.map((o) => sanitizeDocId(o.id)));
+      orders.forEach((curr) => {
+        if (!prevIds.has(sanitizeDocId(curr.id))) {
+          deleteOrderInCloud(uid, curr.id).catch(console.error);
+        }
+      });
+      previousSnapshot.forEach((o) => {
+        upsertOrderInCloud(uid, o, cloudOrderIdsRef.current.has(sanitizeDocId(o.id))).catch(
+          console.error
+        );
+      });
+    }
+
+    setPeriodNotification({
+      message: 'Ultima operazione annullata (Undo)',
+      sub: 'Ripristinato lo stato precedente degli ordini.',
+    });
+    setTimeout(() => setPeriodNotification(null), 3500);
+  }, [undoStack, cloudUser, orders]);
+
+  // Global Keyboard Shortcuts: Ctrl+K / Cmd+K (Command Palette) & Ctrl+Z / Cmd+Z (Undo)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const isMod = e.ctrlKey || e.metaKey;
+      if (!isMod) return;
+
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        const activeEl = document.activeElement;
+        const tag = activeEl?.tagName.toLowerCase() || '';
+        const isEditable =
+          tag === 'input' ||
+          tag === 'textarea' ||
+          tag === 'select' ||
+          (activeEl instanceof HTMLElement && activeEl.isContentEditable);
+        if (!isEditable && undoStack.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [handleUndo, undoStack.length]);
+
+  // Firebase Auth & Real-Time Firestore Listeners
+  useEffect(() => {
+    let unsubOrders: (() => void) | null = null;
+    let unsubTemplates: (() => void) | null = null;
+    let unsubRules: (() => void) | null = null;
+    let unsubLogs: (() => void) | null = null;
+    let unsubPlaceholders: (() => void) | null = null;
+    let unsubDriveTargets: (() => void) | null = null;
+    let unsubSecurity: (() => void) | null = null;
+    let unsubGlobalLock: (() => void) | null = null;
+    let cancelled = false;
+
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      if (unsubOrders) { unsubOrders(); unsubOrders = null; }
+      if (unsubTemplates) { unsubTemplates(); unsubTemplates = null; }
+      if (unsubRules) { unsubRules(); unsubRules = null; }
+      if (unsubLogs) { unsubLogs(); unsubLogs = null; }
+      if (unsubPlaceholders) { unsubPlaceholders(); unsubPlaceholders = null; }
+      if (unsubDriveTargets) { unsubDriveTargets(); unsubDriveTargets = null; }
+      if (unsubSecurity) { unsubSecurity(); unsubSecurity = null; }
+      if (unsubGlobalLock) { unsubGlobalLock(); unsubGlobalLock = null; }
+
+      setCloudUser(user);
+
+      if (!user) {
+        setCloudStatus('local');
+        cloudOrderIdsRef.current.clear();
+        cloudTemplateIdsRef.current.clear();
+        cloudRuleIdsRef.current.clear();
+        cloudLogIdsRef.current.clear();
+        cloudPlaceholderIdsRef.current.clear();
+        cloudDriveTargetIdsRef.current.clear();
+        cloudSecurityExistsRef.current = false;
+        setGlobalLock(null);
+        return;
+      }
+
+      setCloudStatus('connecting');
+      try {
+        await ensureUserWorkspace(user);
+        if (cancelled) return;
+
+        await migrateLocalDataToCloudIfNeeded(
+          user.uid,
+          loadOrders(),
+          loadTemplates(),
+          loadRules(),
+          loadLogs(),
+          loadPlaceholders()
+        );
+        if (cancelled) return;
+
+        unsubOrders = subscribeUserOrders(
+          user.uid,
+          (cloudOrders) => {
+            cloudOrderIdsRef.current = new Set(cloudOrders.map((o) => sanitizeDocId(o.id)));
+            setOrders(cloudOrders);
+            setCloudStatus('synced');
+          },
+          () => setCloudStatus('error')
+        );
+
+        unsubTemplates = subscribeUserTemplates(user.uid, (cloudTpls) => {
+          cloudTemplateIdsRef.current = new Set(cloudTpls.map((t) => sanitizeDocId(t.id)));
+          setTemplates(cloudTpls);
+        });
+
+        unsubRules = subscribeUserRules(user.uid, (cloudRules) => {
+          cloudRuleIdsRef.current = new Set(cloudRules.map((r) => sanitizeDocId(r.id)));
+          setRules(cloudRules);
+        });
+
+        unsubLogs = subscribeUserLogs(user.uid, (cloudLogs) => {
+          cloudLogIdsRef.current = new Set(cloudLogs.map((l) => sanitizeDocId(l.id)));
+          setLogs(cloudLogs);
+        });
+
+        unsubPlaceholders = subscribeUserPlaceholders(user.uid, (cloudPhs) => {
+          cloudPlaceholderIdsRef.current = new Set(cloudPhs.map((p) => sanitizeDocId(p.id)));
+          if (cloudPhs.length > 0) {
+            setPlaceholders(cloudPhs);
+          }
+        });
+
+        unsubDriveTargets = subscribeUserDriveTargets(user.uid, (cloudTargets) => {
+          cloudDriveTargetIdsRef.current = new Set(cloudTargets.map((t) => sanitizeDocId(t.id)));
+          setDriveTargets(cloudTargets);
+        });
+
+        unsubSecurity = subscribeUserSecurityConfig(user.uid, (cloudSec) => {
+          if (cloudSec) {
+            cloudSecurityExistsRef.current = true;
+            setSecurityConfig(cloudSec);
+            if ((cloudSec.accessPasswordEnabled || cloudSec.isLocked) && !hasUnlockedSessionRef.current) {
+              setIsSessionUnlocked(false);
+            }
+          } else {
+            cloudSecurityExistsRef.current = false;
+          }
+        });
+
+        unsubGlobalLock = subscribeGlobalLock((gl) => {
+          setGlobalLock(gl);
+        });
+      } catch (err) {
+        console.error('Cloud sync setup error:', err);
+        setCloudStatus('error');
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubAuth();
+      if (unsubOrders) unsubOrders();
+      if (unsubTemplates) unsubTemplates();
+      if (unsubRules) unsubRules();
+      if (unsubLogs) unsubLogs();
+      if (unsubPlaceholders) unsubPlaceholders();
+      if (unsubDriveTargets) unsubDriveTargets();
+      if (unsubSecurity) unsubSecurity();
+      if (unsubGlobalLock) unsubGlobalLock();
+    };
+  }, []);
+
+  const handleCloudSignIn = async () => {
+    setCloudStatus('connecting');
+    try {
+      const res = await signInWithPopup(auth, googleProvider);
+      const cred = GoogleAuthProvider.credentialFromResult(res);
+      if (cred?.accessToken && res.user.email) {
+        setDriveAccessTokenInMemory(res.user.email, cred.accessToken);
+      }
+      setPeriodNotification({
+        message: 'Sincronizzazione Cloud attivata!',
+        sub: 'Tutti i dati ora si sincronizzano in tempo reale tra Casa e Ufficio.',
+      });
+      setTimeout(() => setPeriodNotification(null), 5000);
+    } catch (err) {
+      console.error('Google Sign-In error:', err);
+      setCloudStatus('error');
+      setPeriodNotification({
+        message: 'Accesso Google annullato o bloccato',
+        sub: 'Consenti i popup per accedere con il tuo account Google e sincronizzare.',
+      });
+      setTimeout(() => setPeriodNotification(null), 5000);
+    }
+  };
+
+  const handleCloudSignOut = async () => {
+    try {
+      clearAllDriveAccessTokensFromMemory();
+      await signOut(auth);
+      setPeriodNotification({
+        message: 'Sincronizzazione Cloud disconnessa',
+        sub: 'Stai lavorando in modalità locale su questo browser.',
+      });
+      setTimeout(() => setPeriodNotification(null), 4000);
+    } catch (err) {
+      console.error('Sign-out error:', err);
+    }
+  };
+
+  // ==========================================
+  // PLACEHOLDERS HANDLER
+  // ==========================================
+  const handleSavePlaceholders = (next: PlaceholderDefinition[]) => {
+    setPlaceholders(next);
+    if (cloudUser) {
+      replaceAllPlaceholdersInCloud(cloudUser.uid, next, cloudPlaceholderIdsRef.current).catch(
+        console.error
+      );
+    }
+  };
+
+  // ==========================================
+  // SECURITY & ADMIN LOCK HANDLERS
+  // ==========================================
+  const effectiveSecurityConfig: SecurityConfig = globalLock?.isLocked
+    ? {
+        ...securityConfig,
+        isLocked: true,
+        lockReason: globalLock.lockReason || securityConfig.lockReason,
+        lockedAt: globalLock.lockedAt || securityConfig.lockedAt,
+      }
+    : securityConfig;
+
+  const handleSaveSecurityConfig = (next: SecurityConfig, lockCurrentSession = false) => {
+    setSecurityConfig(next);
+    if (lockCurrentSession) {
+      hasUnlockedSessionRef.current = false;
+      setIsSessionUnlocked(false);
+    } else {
+      hasUnlockedSessionRef.current = true;
+      setIsSessionUnlocked(true);
+    }
+    if (cloudUser) {
+      saveSecurityConfigInCloud(cloudUser.uid, next, cloudSecurityExistsRef.current).catch(
+        console.error
+      );
+      if (isVerifiedGoogleAdmin(cloudUser.email)) {
+        saveGlobalLockInCloud(next.isLocked, next.lockReason, next.lockedAt).catch(console.error);
+      }
+    }
+  };
+
+  const handleAdminEmergencyUnlockAll = () => {
+    const unlocked: SecurityConfig = {
+      ...securityConfig,
+      adminEmail: MASTER_ADMIN_EMAIL,
+      isLocked: false,
+      lockReason: '',
+      lockedAt: '',
+      updatedAt: new Date().toISOString(),
+      updatedBy: MASTER_ADMIN_EMAIL,
+    };
+    setSecurityConfig(unlocked);
+    setGlobalLock(null);
+    hasUnlockedSessionRef.current = true;
+    setIsSessionUnlocked(true);
+    if (cloudUser) {
+      saveSecurityConfigInCloud(cloudUser.uid, unlocked, cloudSecurityExistsRef.current).catch(
+        console.error
+      );
+      if (isVerifiedGoogleAdmin(cloudUser.email)) {
+        saveGlobalLockInCloud(false, '', '').catch(console.error);
+      }
+    }
+  };
+
+  // ==========================================
+  // GOOGLE DRIVE & MULTI-PLATFORM EXCEL SYNC
+  // ==========================================
+  const persistDriveTarget = useCallback(
+    (target: DriveSyncTarget) => {
+      setDriveTargets((prev) => {
+        const idx = prev.findIndex((t) => t.id === target.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = target;
+          return next;
+        }
+        return [...prev, target];
+      });
+      if (cloudUser) {
+        upsertDriveTargetInCloud(
+          cloudUser.uid,
+          target,
+          cloudDriveTargetIdsRef.current.has(sanitizeDocId(target.id))
+        ).catch(console.error);
+      }
+    },
+    [cloudUser]
+  );
+
+  const handleSyncSingleDriveTarget = useCallback(
+    async (target: DriveSyncTarget) => {
+      setIsSyncingDrive(true);
+      try {
+        const res = await syncWorkbookToGoogleDriveAccount({
+          target,
+          orders,
+          currentYear,
+        });
+        markTargetOverwriteConfirmed(target.id);
+        persistDriveTarget({
+          ...target,
+          fileId: res.fileId,
+          lastSyncedAt: res.syncedAt,
+          lastStatus: 'ok',
+          lastError: '',
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Errore Drive';
+        persistDriveTarget({
+          ...target,
+          lastStatus: 'error',
+          lastError: msg,
+        });
+        throw err;
+      } finally {
+        setIsSyncingDrive(false);
+      }
+    },
+    [orders, currentYear, persistDriveTarget]
+  );
+
+  const handleConnectDriveAccount = async () => {
+    const conn = await connectGoogleDriveAccountPopup();
+    const existing = driveTargets.find(
+      (t) => t.email.toLowerCase() === conn.email.toLowerCase()
+    );
+    const target: DriveSyncTarget = existing
+      ? {
+          ...existing,
+          displayName: conn.displayName || existing.displayName,
+          lastStatus: 'ok',
+          lastError: '',
+        }
+      : {
+          id: `DRV-${Date.now().toString().slice(-6)}`,
+          email: conn.email,
+          displayName: conn.displayName,
+          fileName: `PCCDesk_Lavorazioni_${currentYear}.xlsx`,
+          autoSync: true,
+          lastStatus: 'ok',
+        };
+    persistDriveTarget(target);
+    // For a brand-new file (no fileId yet), upload immediately without overwriting anything
+    if (!target.fileId) {
+      await handleSyncSingleDriveTarget(target);
+    }
+  };
+
+  const handleReconnectDriveTarget = async (target: DriveSyncTarget) => {
+    const conn = await connectGoogleDriveAccountPopup();
+    persistDriveTarget({
+      ...target,
+      displayName: conn.displayName || target.displayName,
+      lastStatus: 'ok',
+      lastError: '',
+    });
+  };
+
+  const handleDeleteDriveTarget = (targetId: string) => {
+    setDriveTargets((prev) => prev.filter((t) => t.id !== targetId));
+    if (cloudUser) {
+      deleteDriveTargetInCloud(cloudUser.uid, targetId).catch(console.error);
+    }
+  };
+
+  const handleAddLocalPlatformHandle = async () => {
+    const picked = await pickLocalPlatformExcelFile(`PCCDesk_Lavorazioni_${currentYear}.xlsx`);
+    const syncedAt = await writeWorkbookToLocalHandle(picked.handle, orders, currentYear);
+    setLocalHandles((prev) => [...prev, { ...picked, lastSyncedAt: syncedAt }]);
+  };
+
+  const handleSyncLocalHandle = useCallback(
+    async (idx: number) => {
+      const target = localHandles[idx];
+      if (!target) return;
+      const syncedAt = await writeWorkbookToLocalHandle(target.handle, orders, currentYear);
+      setLocalHandles((prev) =>
+        prev.map((h, i) => (i === idx ? { ...h, lastSyncedAt: syncedAt } : h))
+      );
+    },
+    [localHandles, orders, currentYear]
+  );
+
+  const handleRemoveLocalHandle = (idx: number) => {
+    setLocalHandles((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleSyncAllTargetsNow = async () => {
+    setIsSyncingDrive(true);
+    try {
+      for (const target of driveTargets) {
+        if (!getDriveAccessTokenFromMemory(target.email)) continue;
+        if (target.fileId && !isTargetOverwriteConfirmed(target.id)) continue;
+        await handleSyncSingleDriveTarget(target).catch(console.error);
+      }
+      for (let i = 0; i < localHandles.length; i++) {
+        await handleSyncLocalHandle(i).catch(console.error);
+      }
+    } finally {
+      setIsSyncingDrive(false);
+    }
+  };
+
+  // Real-time debounced Excel auto-sync on order changes (Drive + OneDrive/Local)
+  const autoSyncMountedRef = useRef(false);
+  useEffect(() => {
+    if (!autoSyncMountedRef.current) {
+      autoSyncMountedRef.current = true;
+      return;
+    }
+    const eligibleDrive = driveTargets.filter(
+      (t) =>
+        t.autoSync &&
+        Boolean(getDriveAccessTokenFromMemory(t.email)) &&
+        (!t.fileId || isTargetOverwriteConfirmed(t.id))
+    );
+    if (eligibleDrive.length === 0 && localHandles.length === 0) return;
+
+    const timer = setTimeout(async () => {
+      for (const target of eligibleDrive) {
+        await handleSyncSingleDriveTarget(target).catch(console.error);
+      }
+      for (let i = 0; i < localHandles.length; i++) {
+        await handleSyncLocalHandle(i).catch(console.error);
+      }
+    }, 3000);
+
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orders, currentYear]);
+
+  // Order Handlers
+  const handleSaveOrder = (saved: Order) => {
+    pushUndoSnapshot(orders);
+    const prevOrder = orders.find((o) => o.id === saved.id);
+    const trackedSaved = trackOrderChanges(prevOrder, saved);
+
+    let createdFutureOrder: Order | null = null;
+    let updatedExistingFutureOrder: Order | null = null;
+
+    setOrders((prev) => {
+      let next = [...prev];
+      const idx = next.findIndex((o) => o.id === trackedSaved.id);
+      if (idx >= 0) {
+        next[idx] = trackedSaved;
+      } else {
+        next = [trackedSaved, ...next];
+      }
+
+      // Future year auto-propagation logic:
+      // If order covers next year (e.g. 2027), auto-place in the correct quarter of nextYear
+      const nextYear = (trackedSaved.annoCompetenza || currentYear) + 1;
+      const coversNextYear =
+        checkServiceCoversYear(trackedSaved.anniAllineare, nextYear) ||
+        checkServiceCoversYear(trackedSaved.anniScadenze, nextYear);
+
+      if (coversNextYear) {
+        const targetQuarter = determineTargetQuarterFromAcquisition(trackedSaved.meseAcquisto);
+        const existingFutureIdx = next.findIndex(
+          (o) =>
+            cleanComuneName(o.nomeComune).toLowerCase() === cleanComuneName(trackedSaved.nomeComune).toLowerCase() &&
+            o.annoCompetenza === nextYear &&
+            o.trimestre === targetQuarter
+        );
+
+        const updatedAnniAll = checkServiceCoversYear(trackedSaved.anniAllineare, nextYear)
+          ? advanceYearRange(trackedSaved.anniAllineare, nextYear)
+          : '-';
+        const updatedAnniScad = checkServiceCoversYear(trackedSaved.anniScadenze, nextYear)
+          ? advanceYearRange(trackedSaved.anniScadenze, nextYear)
+          : 'Non acquistato';
+
+        if (existingFutureIdx >= 0) {
+          const prevFuture = next[existingFutureIdx];
+          updatedExistingFutureOrder = trackOrderChanges(prevFuture, {
+            ...prevFuture,
+            anniAllineare: updatedAnniAll,
+            anniScadenze: updatedAnniScad,
+            gestionale: trackedSaved.gestionale,
+            credenziali: { ...trackedSaved.credenziali },
+            referenti: trackedSaved.referenti ? trackedSaved.referenti.map((r) => ({ ...r })) : [],
+            emails: trackedSaved.emails ? [...trackedSaved.emails] : [],
+            telefoni: trackedSaved.telefoni ? trackedSaved.telefoni.map((t) => ({ ...t })) : [],
+          });
+          next[existingFutureIdx] = updatedExistingFutureOrder;
+        } else {
+          createdFutureOrder = trackOrderChanges(undefined, {
+            id: `ORD-${nextYear}-${targetQuarter.slice(0, 2)}-AUTO-${Date.now().toString().slice(-4)}`,
+            nomeComune: cleanComuneName(trackedSaved.nomeComune),
+            anniAllineare: updatedAnniAll,
+            anniScadenze: updatedAnniScad,
+            annoCompetenza: nextYear,
+            trimestre: targetQuarter,
+            servizioScadenze: {
+              acquistato: checkServiceCoversYear(trackedSaved.anniScadenze, nextYear) ? 'Sì' : 'No',
+              completato: 'No',
+            },
+            credenziali: { ...trackedSaved.credenziali },
+            referenti: trackedSaved.referenti ? trackedSaved.referenti.map((r) => ({ ...r })) : [],
+            emails: trackedSaved.emails ? [...trackedSaved.emails] : [],
+            telefoni: trackedSaved.telefoni ? trackedSaved.telefoni.map((t) => ({ ...t })) : [],
+            altriServizi: [],
+            materiale: createCleanMaterial(),
+            dataOraAttivazione: undefined,
+            fattoStepPrecedente: 'No',
+            dataOraReport: undefined,
+            dataFattura: undefined,
+            haArretrati: false,
+            finito: 'No',
+            gestionale: trackedSaved.gestionale,
+            note: trackedSaved.note,
+            rigaStato: 'InCorso',
+            rigaCompletata: false,
+            rigaAnnullata: false,
+            dataInserimento: new Date().toISOString().split('T')[0],
+            stato: 'In attesa materiale',
+          });
+          next = [createdFutureOrder, ...next];
+          setPeriodNotification({
+            message: `Ente ${cleanComuneName(trackedSaved.nomeComune)} ribaltato nel ${nextYear}!`,
+            sub: `Inserito automaticamente nel ${targetQuarter} in base alla finestra di acquisto.`,
+          });
+          setTimeout(() => setPeriodNotification(null), 5000);
+        }
+      }
+
+      return next;
+    });
+
+    if (cloudUser) {
+      const uid = cloudUser.uid;
+      upsertOrderInCloud(uid, trackedSaved, cloudOrderIdsRef.current.has(sanitizeDocId(trackedSaved.id))).catch(console.error);
+      if (updatedExistingFutureOrder) {
+        const f = updatedExistingFutureOrder as Order;
+        upsertOrderInCloud(uid, f, cloudOrderIdsRef.current.has(sanitizeDocId(f.id))).catch(console.error);
+      }
+      if (createdFutureOrder) {
+        const c = createdFutureOrder as Order;
+        upsertOrderInCloud(uid, c, false).catch(console.error);
+      }
+    }
+  };
+
+  const handleDeleteOrder = (orderId: string) => {
+    pushUndoSnapshot(orders);
+    setOrders((prev) => prev.filter((o) => o.id !== orderId));
+    if (cloudUser) {
+      deleteOrderInCloud(cloudUser.uid, orderId).catch(console.error);
+    }
+  };
+
+  const handleEditOrder = (order: Order) => {
+    setEditingOrder(order);
+    setIsOrderModalOpen(true);
+  };
+
+  const handleNewOrder = () => {
+    setEditingOrder(null);
+    setIsOrderModalOpen(true);
+  };
+
+  const handleBulkImportOrders = (
+    imported: Order[],
+    mode: ImportMergeMode,
+    targetYear: number,
+    targetQuarter: Trimestre
+  ) => {
+    pushUndoSnapshot(orders);
+    let deleteIds: string[] = [];
+    let finalUpserts: Order[] = imported;
+
+    if (mode === 'append_new') {
+      const stampSuffix = Date.now().toString().slice(-5);
+      finalUpserts = imported.map((o, idx) => ({
+        ...o,
+        id: `ORD-${targetYear}-${targetQuarter.slice(0, 2)}-IMP-${idx + 1}-${stampSuffix}`,
+      }));
+      setOrders((prev) => [...finalUpserts, ...prev]);
+    } else if (mode === 'replace_period') {
+      deleteIds = orders
+        .filter((o) => o.annoCompetenza === targetYear && o.trimestre === targetQuarter)
+        .map((o) => o.id)
+        .filter((id) => !imported.some((imp) => imp.id === id));
+
+      setOrders((prev) => {
+        const otherPeriods = prev.filter(
+          (o) => !(o.annoCompetenza === targetYear && o.trimestre === targetQuarter)
+        );
+        return [...imported, ...otherPeriods];
+      });
+    } else {
+      // merge_update
+      const importedById = new Map(imported.map((o) => [o.id, o]));
+      setOrders((prev) => {
+        const updatedExisting = prev.map((o) => importedById.get(o.id) || o);
+        const existingIds = new Set(prev.map((o) => o.id));
+        const brandNew = imported.filter((o) => !existingIds.has(o.id));
+        return [...brandNew, ...updatedExisting];
+      });
+    }
+
+    setCurrentYear(targetYear);
+    setCurrentQuarter(targetQuarter);
+    setPeriodNotification({
+      message: `Importazione completata: ${finalUpserts.length} enti caricati!`,
+      sub: `Destinazione: ${targetYear} · ${targetQuarter}${cloudUser ? ' · Sincronizzato su Cloud' : ''}`,
+    });
+    setTimeout(() => setPeriodNotification(null), 5000);
+
+    if (cloudUser) {
+      batchSyncImportedOrdersInCloud(
+        cloudUser.uid,
+        finalUpserts,
+        cloudOrderIdsRef.current,
+        deleteIds
+      ).catch(console.error);
+    }
+  };
+
+  // Generate Clean Sheet Period (Yearly / Quarterly Rollover)
+  const handleGenerateNewPeriod = (
+    newYear: number,
+    newQuarter: Trimestre,
+    ordersToRollover: Order[]
+  ) => {
+    pushUndoSnapshot(orders);
+    let defaultScadenza = `${newYear}-04-15`;
+    if (newQuarter === 'T2_LUGLIO') defaultScadenza = `${newYear}-07-15`;
+    else if (newQuarter === 'T3_OTTOBRE') defaultScadenza = `${newYear}-10-15`;
+    else if (newQuarter === 'T4_GENNAIO') defaultScadenza = `${newYear + 1}-01-15`;
+
+    const isNewYear = newYear !== currentYear;
+
+    // If rolling over to a new year, ONLY keep entities that purchased service covering newYear
+    const eligibleSource = isNewYear
+      ? ordersToRollover.filter(
+          (orig) =>
+            checkServiceCoversYear(orig.anniAllineare, newYear) ||
+            checkServiceCoversYear(orig.anniScadenze, newYear)
+        )
+      : ordersToRollover;
+
+    const cleanSheetOrders: Order[] = eligibleSource.map((orig, i) => {
+      const cleanId = `ORD-${newYear}-${newQuarter.slice(0, 2)}-${(i + 1).toString().padStart(3, '0')}`;
+
+      // Automatically advance multi-year ranges when moving to a new year
+      let updatedAnniAllineare = isNewYear
+        ? checkServiceCoversYear(orig.anniAllineare, newYear)
+          ? advanceYearRange(orig.anniAllineare, newYear)
+          : '-'
+        : orig.anniAllineare;
+
+      // Se gli arretrati sono stati fatturati in questo trimestre, spariranno nel prossimo
+      const arretratiBilled = orig.arretratiFatturati || (orig.haArretrati && orig.dataFattura);
+      let remainingArretrati = orig.haArretrati;
+      if (arretratiBilled) {
+        updatedAnniAllineare = stripArretratiFromYearRange(updatedAnniAllineare, newYear);
+        remainingArretrati = false;
+      }
+
+      const updatedAnniScadenze = isNewYear
+        ? checkServiceCoversYear(orig.anniScadenze, newYear)
+          ? advanceYearRange(orig.anniScadenze, newYear)
+          : 'Non acquistato'
+        : (orig.anniScadenze || updatedAnniAllineare);
+
+      const rolloverStamp = formatNowIT();
+      return {
+        id: cleanId,
+        nomeComune: cleanComuneName(orig.nomeComune),
+        anniAllineare: updatedAnniAllineare,
+        anniScadenze: updatedAnniScadenze,
+        annoCompetenza: newYear,
+        trimestre: newQuarter,
+        servizioScadenze: {
+          acquistato: checkServiceCoversYear(orig.anniScadenze, newYear) ? 'Sì' : 'No',
+          completato: 'No',
+        },
+        credenziali: { ...orig.credenziali },
+        referenti: orig.referenti ? orig.referenti.map((r) => ({ ...r })) : [],
+        emails: orig.emails ? [...orig.emails] : [],
+        telefoni: orig.telefoni ? orig.telefoni.map((t) => ({ ...t })) : [],
+        altriServizi: !isNewYear && orig.altriServizi ? orig.altriServizi.map((s) => ({ ...s })) : [],
+        costiServizi: !isNewYear && orig.costiServizi ? { ...orig.costiServizi } : undefined,
+        // Material is cleanly reset to '-' for all 4 items
+        materiale: createCleanMaterial(),
+        // Activation and report timestamps are cleanly reset
+        dataOraAttivazione: undefined,
+        fattoStepPrecedente: 'No',
+        dataOraReport: undefined,
+        dataFattura: undefined,
+        haArretrati: remainingArretrati,
+        arretratiFatturati: false,
+        finito: 'No',
+        gestionale: orig.gestionale,
+        note: orig.note || undefined,
+        rigaStato: 'InCorso',
+        rigaCompletata: false,
+        rigaAnnullata: false,
+        dataScadenzaMateriale: defaultScadenza,
+        dataInserimento: new Date().toISOString().split('T')[0],
+        stato: 'In attesa materiale',
+        storicoModifiche: [
+          {
+            id: `DRY-ROLL-${Date.now()}-${i}`,
+            dataOra: rolloverStamp.dataOra,
+            isoTs: rolloverStamp.isoTs,
+            tipo: 'creazione' as const,
+            titolo: `Ribaltato in ${newYear} (${newQuarter})`,
+            dettaglio: `Generato da foglio ${currentYear} (${currentQuarter}). Allineamento: ${updatedAnniAllineare}; Scadenze: ${updatedAnniScadenze}.`,
+          },
+          ...(orig.storicoModifiche || []),
+        ].slice(0, 150),
+      };
+    });
+
+    // Remove any pre-existing duplicates for that period and add the clean sheet
+    const oldPeriodOrderIds = orders
+      .filter((o) => o.annoCompetenza === newYear && o.trimestre === newQuarter)
+      .map((o) => o.id);
+
+    setOrders((prev) => {
+      const otherPeriods = prev.filter(
+        (o) => !(o.annoCompetenza === newYear && o.trimestre === newQuarter)
+      );
+      return [...cleanSheetOrders, ...otherPeriods];
+    });
+
+    if (cloudUser) {
+      const uid = cloudUser.uid;
+      const newIds = new Set(cleanSheetOrders.map((o) => sanitizeDocId(o.id)));
+      for (const oldId of oldPeriodOrderIds) {
+        if (!newIds.has(sanitizeDocId(oldId))) {
+          deleteOrderInCloud(uid, oldId).catch(console.error);
+        }
+      }
+      for (const o of cleanSheetOrders) {
+        upsertOrderInCloud(uid, o, cloudOrderIdsRef.current.has(sanitizeDocId(o.id))).catch(console.error);
+      }
+    }
+
+    // Switch view to the new period
+    setCurrentYear(newYear);
+    setCurrentQuarter(newQuarter);
+    setPeriodNotification({
+      message: `Foglio pulito generato per ${newYear} (${newQuarter})!`,
+      sub: `${cleanSheetOrders.length} enti ribaltati con materiale pulito ('-') e date azzerate.`,
+    });
+    setTimeout(() => setPeriodNotification(null), 5000);
+  };
+
+  // Template Handlers
+  const handleSaveTemplate = (saved: EmailTemplate) => {
+    setTemplates((prev) => {
+      const idx = prev.findIndex((t) => t.id === saved.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = saved;
+        return next;
+      }
+      return [...prev, saved];
+    });
+    if (cloudUser) {
+      upsertTemplateInCloud(
+        cloudUser.uid,
+        saved,
+        cloudTemplateIdsRef.current.has(sanitizeDocId(saved.id))
+      ).catch(console.error);
+    }
+  };
+
+  const handleDeleteTemplate = (templateId: string) => {
+    setTemplates((prev) => prev.filter((t) => t.id !== templateId));
+    if (cloudUser) {
+      deleteTemplateInCloud(cloudUser.uid, templateId).catch(console.error);
+    }
+  };
+
+  // Rule Handlers
+  const handleSaveRule = (saved: AutomationRule) => {
+    setRules((prev) => {
+      const idx = prev.findIndex((r) => r.id === saved.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = saved;
+        return next;
+      }
+      return [...prev, saved];
+    });
+    if (cloudUser) {
+      upsertRuleInCloud(
+        cloudUser.uid,
+        saved,
+        cloudRuleIdsRef.current.has(sanitizeDocId(saved.id))
+      ).catch(console.error);
+    }
+  };
+
+  const handleDeleteRule = (ruleId: string) => {
+    setRules((prev) => prev.filter((r) => r.id !== ruleId));
+    if (cloudUser) {
+      deleteRuleInCloud(cloudUser.uid, ruleId).catch(console.error);
+    }
+  };
+
+  const handleEditRule = (rule: AutomationRule) => {
+    setEditingRule(rule);
+    setIsRuleModalOpen(true);
+  };
+
+  const handleNewRule = () => {
+    setEditingRule(null);
+    setIsRuleModalOpen(true);
+  };
+
+  const handleRolloverRules = (
+    rolledRules: AutomationRule[],
+    mode: 'create_copies' | 'update_in_place',
+    targetYear: number,
+    targetQuarter: Trimestre
+  ) => {
+    setRules((prev) => {
+      if (mode === 'update_in_place') {
+        const byId = new Map(rolledRules.map((r) => [r.id, r]));
+        return prev.map((r) => byId.get(r.id) || r);
+      }
+      return [...rolledRules, ...prev];
+    });
+
+    if (cloudUser) {
+      batchUpsertRulesInCloud(cloudUser.uid, rolledRules, cloudRuleIdsRef.current).catch(
+        console.error
+      );
+    }
+
+    setPeriodNotification({
+      message: `Automazione ribaltata su ${targetQuarter} ${targetYear}!`,
+      sub: `${rolledRules.length} regol${rolledRules.length === 1 ? 'a' : 'e'} aggiornat${rolledRules.length === 1 ? 'a' : 'e'} con le nuove date configurate.`,
+    });
+    setTimeout(() => setPeriodNotification(null), 5000);
+  };
+
+  // Email Send Trigger Handler
+  const handleOpenSendEmail = (order: Order) => {
+    setSendEmailTargetOrder(order);
+    setIsSendEmailModalOpen(true);
+  };
+
+  const handleLogSent = (newLog: EmailLog) => {
+    setLogs((prev) => [newLog, ...prev]);
+
+    const affectedOrders: Order[] = [];
+    // Update order's ultimoInvio
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.emails?.includes(newLog.email) || o.nomeComune === newLog.comune) {
+          const updated = { ...o, ultimoInvio: newLog.dataInvio };
+          affectedOrders.push(updated);
+          return updated;
+        }
+        return o;
+      })
+    );
+
+    if (cloudUser) {
+      const uid = cloudUser.uid;
+      addLogInCloud(uid, newLog).catch(console.error);
+      for (const ord of affectedOrders) {
+        upsertOrderInCloud(uid, ord, cloudOrderIdsRef.current.has(sanitizeDocId(ord.id))).catch(console.error);
+      }
+    }
+  };
+
+  const handleUpdateOrderActivation = (targetOrder: Order, timestamp: string) => {
+    const baseNext: Order = {
+      ...targetOrder,
+      dataOraAttivazione: timestamp,
+      stato: targetOrder.stato === 'In attesa materiale' ? 'Servizio attivo' : targetOrder.stato,
+    };
+    const tracked = trackOrderChanges(targetOrder, baseNext);
+    setOrders((prev) => prev.map((o) => (o.id === targetOrder.id ? tracked : o)));
+    if (cloudUser) {
+      upsertOrderInCloud(cloudUser.uid, tracked, cloudOrderIdsRef.current.has(sanitizeDocId(tracked.id))).catch(console.error);
+    }
+  };
+
+  const handleClearLogs = () => {
+    const idsToDelete = logs.map((l) => l.id);
+    setLogs([]);
+    if (cloudUser && idsToDelete.length > 0) {
+      clearLogsInCloud(cloudUser.uid, idsToDelete).catch(console.error);
+    }
+  };
+
+  const pendingCount = queuedEmails.filter((q) => q.stato === 'In attesa').length;
+  const driveSyncCount =
+    driveTargets.filter((t) => t.autoSync).length + localHandles.length;
+
+  // Enforce Security Lock Wall when system is locked by admin OR access password is enabled and not unlocked
+  if (
+    effectiveSecurityConfig.isLocked ||
+    (effectiveSecurityConfig.accessPasswordEnabled && !isSessionUnlocked)
+  ) {
+    return (
+      <LockScreen
+        securityConfig={effectiveSecurityConfig}
+        cloudUserEmail={cloudUser?.email || null}
+        onUnlockSession={(openAdminAfter) => {
+          hasUnlockedSessionRef.current = true;
+          setIsSessionUnlocked(true);
+          if (openAdminAfter) {
+            setIsAdminSecurityModalOpen(true);
+          }
+        }}
+        onAdminEmergencyUnlockAll={handleAdminEmergencyUnlockAll}
+        onCloudSignIn={handleCloudSignIn}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col text-slate-900 font-sans">
+      <OfflineIndicator />
+
+      {/* Top Bar Navigation */}
+      <Navbar
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        onNewOrder={handleNewOrder}
+        pendingCount={pendingCount}
+        cloudUserEmail={cloudUser?.email || null}
+        cloudStatus={cloudStatus}
+        onCloudSignIn={handleCloudSignIn}
+        onCloudSignOut={handleCloudSignOut}
+        onOpenDriveSync={() => setIsDriveSyncModalOpen(true)}
+        driveSyncActiveCount={driveSyncCount}
+        onOpenSecurityModal={() => setIsAdminSecurityModalOpen(true)}
+        isPasswordProtected={effectiveSecurityConfig.accessPasswordEnabled}
+        onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+      />
+
+      {/* Main Container */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        {activeTab === 'ordini' && (
+          <OrdersTab
+            orders={orders}
+            currentYear={currentYear}
+            currentQuarter={currentQuarter}
+            onSelectYear={setCurrentYear}
+            onSelectQuarter={setCurrentQuarter}
+            onUpdateOrder={handleSaveOrder}
+            onDeleteOrder={handleDeleteOrder}
+            onEditOrder={handleEditOrder}
+            onOpenSendEmail={handleOpenSendEmail}
+            onOpenDetailModal={(o) => setDetailOrderId(o.id)}
+            onImportOrders={handleBulkImportOrders}
+            onOpenNewPeriodModal={() => setIsNewPeriodModalOpen(true)}
+            onGenerateNewPeriod={handleGenerateNewPeriod}
+            canUndo={undoStack.length > 0}
+            onUndo={handleUndo}
+          />
+        )}
+
+        {activeTab === 'modelli' && (
+          <TemplatesTab
+            templates={templates}
+            orders={orders}
+            placeholders={placeholders}
+            onSaveTemplate={handleSaveTemplate}
+            onDeleteTemplate={handleDeleteTemplate}
+            onSavePlaceholders={handleSavePlaceholders}
+            onOpenSendEmail={handleOpenSendEmail}
+          />
+        )}
+
+        {activeTab === 'automazione' && (
+          <AutomationTab
+            rules={rules}
+            templates={templates}
+            orders={orders}
+            placeholders={placeholders}
+            queuedEmails={queuedEmails}
+            currentYear={currentYear}
+            currentQuarter={currentQuarter}
+            outlookSenderEmail={outlookSenderEmail}
+            onChangeOutlookSenderEmail={setOutlookSenderEmail}
+            onUpdateRule={handleSaveRule}
+            onDeleteRule={handleDeleteRule}
+            onUpdateOrder={handleSaveOrder}
+            onRolloverRules={handleRolloverRules}
+            onOpenNewRuleModal={handleNewRule}
+            onEditRule={handleEditRule}
+            onSetQueuedEmails={setQueuedEmails}
+            onLogSent={handleLogSent}
+          />
+        )}
+
+        {activeTab === 'python' && (
+          <PythonAppTab
+            orders={orders}
+            templates={templates}
+            rules={rules}
+            placeholders={placeholders}
+            outlookSenderEmail={outlookSenderEmail}
+            onChangeOutlookSenderEmail={setOutlookSenderEmail}
+          />
+        )}
+
+        {activeTab === 'registro' && (
+          <LogsTab logs={logs} onClearLogs={handleClearLogs} />
+        )}
+
+        {activeTab === 'statistiche' && (
+          <StatsTab
+            orders={orders}
+            currentYear={currentYear}
+            onUpdateOrder={handleSaveOrder}
+            onSelectOrderDetail={(o) => setDetailOrderId(o.id)}
+          />
+        )}
+
+        {activeTab === 'guide' && (
+          <GuideTab
+            onNavigateTab={(tab) => setActiveTab(tab)}
+            onOpenDriveSync={() => setIsDriveSyncModalOpen(true)}
+            onOpenSecurityModal={() => setIsAdminSecurityModalOpen(true)}
+          />
+        )}
+      </main>
+
+      {/* Modals */}
+      <ComuneDetailModal
+        isOpen={!!detailOrder}
+        onClose={() => setDetailOrderId(null)}
+        order={detailOrder}
+        allOrders={orders}
+        allLogs={logs}
+        onEditOrder={handleEditOrder}
+        onOpenSendEmail={handleOpenSendEmail}
+        onUpdateOrder={handleSaveOrder}
+      />
+
+      <OrderModal
+        isOpen={isOrderModalOpen}
+        onClose={() => setIsOrderModalOpen(false)}
+        onSave={handleSaveOrder}
+        initialOrder={editingOrder}
+        currentYear={currentYear}
+        currentQuarter={currentQuarter}
+      />
+
+      <SendEmailModal
+        isOpen={isSendEmailModalOpen}
+        onClose={() => setIsSendEmailModalOpen(false)}
+        order={sendEmailTargetOrder}
+        templates={templates}
+        placeholders={placeholders}
+        outlookSenderEmail={outlookSenderEmail}
+        onChangeOutlookSenderEmail={setOutlookSenderEmail}
+        onLogSent={handleLogSent}
+        onUpdateOrderActivation={handleUpdateOrderActivation}
+      />
+
+      <RuleModal
+        isOpen={isRuleModalOpen}
+        onClose={() => setIsRuleModalOpen(false)}
+        onSave={handleSaveRule}
+        templates={templates}
+        initialRule={editingRule}
+      />
+
+      <NewPeriodModal
+        isOpen={isNewPeriodModalOpen}
+        onClose={() => setIsNewPeriodModalOpen(false)}
+        orders={orders}
+        currentYear={currentYear}
+        currentQuarter={currentQuarter}
+        onGenerateNewPeriod={handleGenerateNewPeriod}
+      />
+
+      <AdminSecurityModal
+        isOpen={isAdminSecurityModalOpen}
+        onClose={() => setIsAdminSecurityModalOpen(false)}
+        securityConfig={effectiveSecurityConfig}
+        cloudUserEmail={cloudUser?.email || null}
+        onSaveSecurityConfig={handleSaveSecurityConfig}
+      />
+
+      <DriveSyncModal
+        isOpen={isDriveSyncModalOpen}
+        onClose={() => setIsDriveSyncModalOpen(false)}
+        currentYear={currentYear}
+        driveTargets={driveTargets}
+        localHandles={localHandles}
+        isSyncingNow={isSyncingDrive}
+        onConnectDriveAccount={handleConnectDriveAccount}
+        onReconnectDriveTarget={handleReconnectDriveTarget}
+        onUpdateDriveTarget={persistDriveTarget}
+        onDeleteDriveTarget={handleDeleteDriveTarget}
+        onSyncSingleDriveTarget={handleSyncSingleDriveTarget}
+        onSyncAllTargetsNow={handleSyncAllTargetsNow}
+        onAddLocalPlatformHandle={handleAddLocalPlatformHandle}
+        onSyncLocalHandle={handleSyncLocalHandle}
+        onRemoveLocalHandle={handleRemoveLocalHandle}
+      />
+
+      <CommandPaletteModal
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        orders={orders}
+        currentYear={currentYear}
+        currentQuarter={currentQuarter}
+        canUndo={undoStack.length > 0}
+        onUndo={handleUndo}
+        onNavigateTab={setActiveTab}
+        onSelectOrderDetail={(o) => setDetailOrderId(o.id)}
+        onEditOrder={handleEditOrder}
+        onOpenSendEmail={handleOpenSendEmail}
+        onNewOrder={handleNewOrder}
+      />
+
+      {/* Period & Rollover Toast Notification */}
+      {periodNotification && (
+        <div className="fixed top-20 right-6 z-50 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-2xl border border-slate-700 flex items-start gap-3 max-w-md animate-in slide-in-from-top-4 duration-200">
+          <div className="w-8 h-8 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0 mt-0.5 font-bold">
+            ⚡
+          </div>
+          <div className="flex-1 text-xs">
+            <div className="font-bold text-slate-100">{periodNotification.message}</div>
+            {periodNotification.sub && <div className="text-slate-400 mt-0.5">{periodNotification.sub}</div>}
+          </div>
+          <button
+            type="button"
+            onClick={() => setPeriodNotification(null)}
+            className="text-slate-400 hover:text-white p-1 rounded cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Clean quiet footer */}
+      <footer className="mt-auto border-t border-slate-200 bg-white py-4 text-center text-xs text-slate-500">
+        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+          <span className="font-semibold text-slate-700">
+            PCC Desk © 2026 · Developed by Andrea Piredda
+          </span>
+          <span className="font-mono text-[11px] text-slate-400">
+            Gestione Ordini PCC, Date Dinamiche &amp; Automazione Microsoft Outlook
+          </span>
+        </div>
+      </footer>
+    </div>
+  );
+}

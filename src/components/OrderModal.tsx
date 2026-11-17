@@ -1,0 +1,1496 @@
+import React, { useState, useEffect } from 'react';
+import {
+  Order,
+  OrderStatus,
+  Trimestre,
+  TRIMESTRI,
+  TipoCredenziali,
+  SpidProvider,
+  StatoMaterialeConFareSenza,
+  StatoSemplice,
+  StatoExport,
+  ReferenteItem,
+  TelefonoItem,
+  ServizioSpotItem,
+} from '../types';
+import {
+  cleanComuneName,
+  calcolaArretratiOrdine,
+  calculateOrderEmailDates,
+  getDataSituazioneTrimestre,
+  COMMON_GESTIONALI,
+} from '../utils/emailRenderer';
+import { inferPeriodFromOrderDate } from '../utils/rolloverEngine';
+import { X, Check, Plus, Trash2, Shield, User, Mail, Phone, GripVertical, Euro, Calendar } from 'lucide-react';
+
+interface OrderModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onSave: (order: Order) => void;
+  initialOrder?: Order | null;
+  currentYear?: number;
+  currentQuarter?: Trimestre;
+}
+
+const SPID_PROVIDERS: SpidProvider[] = [
+  'Poste Italiane',
+  'InfoCert',
+  'Aruba ID',
+  'Namirial',
+  'Register.it / SpidItalia',
+  'Sielte',
+  'Intesa',
+  'TIM',
+  'Lepida',
+  'Altro',
+];
+
+export const OrderModal: React.FC<OrderModalProps> = ({
+  isOpen,
+  onClose,
+  onSave,
+  initialOrder,
+  currentYear = 2026,
+  currentQuarter = 'T1_APRILE',
+}) => {
+  const [nomeComune, setNomeComune] = useState('');
+  const [anniAllineare, setAnniAllineare] = useState('2026 - 2028');
+  const [anniScadenze, setAnniScadenze] = useState('2026 - 2028');
+  const [annoCompetenza, setAnnoCompetenza] = useState<number>(currentYear);
+  const [trimestre, setTrimestre] = useState<Trimestre>(currentQuarter);
+
+  // Servizio scadenze (Acquistato e Completato)
+  const [scadenzeAcquistato, setScadenzeAcquistato] = useState<'Sì' | 'No'>('Sì');
+  const [scadenzeCompletato, setScadenzeCompletato] = useState<'Sì' | 'No'>('No');
+
+  // Servizi Spot aggiuntivi (850399)
+  const [altriServizi, setAltriServizi] = useState<ServizioSpotItem[]>([]);
+
+  // Data Inserimento & Costi Servizi (850252, 850354, 850244, 850399)
+  const [dataInserimento, setDataInserimento] = useState(new Date().toISOString().split('T')[0]);
+  const [importoArretrati, setImportoArretrati] = useState('');
+  const [anniArretratiCosto, setAnniArretratiCosto] = useState('');
+  const [importoAllineamento, setImportoAllineamento] = useState('');
+  const [importoScadenze, setImportoScadenze] = useState('');
+  const [altriServiziNome, setAltriServiziNome] = useState('');
+  const [importoAltriServizi, setImportoAltriServizi] = useState('');
+
+  // Credenziali
+  const [tipoCredenziali, setTipoCredenziali] = useState<TipoCredenziali>('Standard');
+  const [nomeUtente, setNomeUtente] = useState('');
+  const [password, setPassword] = useState('');
+  const [spidProvider, setSpidProvider] = useState<SpidProvider>('Poste Italiane');
+  const [spidTelefonoOtp, setSpidTelefonoOtp] = useState('');
+  const [spidNote, setSpidNote] = useState('');
+
+  // Referenti molteplici
+  const [referenti, setReferenti] = useState<ReferenteItem[]>([
+    { id: '1', nome: '', ruolo: '' },
+  ]);
+
+  // Contatti molteplici (Emails e Telefoni con Intestatario)
+  const [emails, setEmails] = useState<string[]>(['']);
+  const [telefoni, setTelefoni] = useState<TelefonoItem[]>([
+    { id: '1', numero: '', intestatario: '' },
+  ]);
+
+  // Drag & Drop state inside modal
+  const [dragState, setDragState] = useState<{ list: 'ref' | 'email' | 'tel'; index: number } | null>(null);
+
+  // Materiale (4 voci: Non pagate, 003, Password fondamentali; Export non fondamentale con 3 scelte)
+  const [nonPagate, setNonPagate] = useState<StatoMaterialeConFareSenza>('-');
+  const [flusso003, setFlusso003] = useState<StatoMaterialeConFareSenza>('-');
+  const [passwordRicevuta, setPasswordRicevuta] = useState<StatoSemplice>('-');
+  const [exportRicevuto, setExportRicevuto] = useState<StatoExport>('-');
+  const [exportData, setExportData] = useState('');
+
+  // Attivazione & Step precedente & Report & Fattura & Finito & Gestionale & Note
+  const [dataOraAttivazione, setDataOraAttivazione] = useState('');
+  const [fattoStepPrecedente, setFattoStepPrecedente] = useState<StatoSemplice>('No');
+  const [dataOraReport, setDataOraReport] = useState('');
+  const [dataFattura, setDataFattura] = useState('');
+  const [haArretrati, setHaArretrati] = useState(false);
+  const [finito, setFinito] = useState<StatoSemplice>('No');
+  const [gestionale, setGestionale] = useState('');
+  const [meseAcquisto, setMeseAcquisto] = useState('Aprile');
+  const [note, setNote] = useState('');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialOrder) {
+      setNomeComune(cleanComuneName(initialOrder.nomeComune));
+      setAnniAllineare(initialOrder.anniAllineare || '');
+      setAnniScadenze(initialOrder.anniScadenze || initialOrder.anniAllineare || '');
+      setAnnoCompetenza(initialOrder.annoCompetenza || currentYear);
+      setTrimestre(initialOrder.trimestre || currentQuarter);
+
+      // Servizio scadenze
+      setScadenzeAcquistato(initialOrder.servizioScadenze?.acquistato || 'Sì');
+      setScadenzeCompletato(initialOrder.servizioScadenze?.completato || 'No');
+
+      // Servizi spot & Costi
+      setAltriServizi(initialOrder.altriServizi ? initialOrder.altriServizi.map((s) => ({ ...s })) : []);
+      setDataInserimento(initialOrder.dataInserimento || new Date().toISOString().split('T')[0]);
+      setImportoArretrati(
+        initialOrder.costiServizi?.importoArretrati ? String(initialOrder.costiServizi.importoArretrati) : ''
+      );
+      setAnniArretratiCosto(
+        initialOrder.costiServizi?.anniArretratiCosto || initialOrder.anniArretrati || ''
+      );
+      setImportoAllineamento(
+        initialOrder.costiServizi?.importoAllineamento ? String(initialOrder.costiServizi.importoAllineamento) : ''
+      );
+      setImportoScadenze(
+        initialOrder.costiServizi?.importoScadenze ? String(initialOrder.costiServizi.importoScadenze) : ''
+      );
+      setAltriServiziNome(initialOrder.costiServizi?.altriServiziNome || '');
+      setImportoAltriServizi(
+        initialOrder.costiServizi?.importoAltriServizi ? String(initialOrder.costiServizi.importoAltriServizi) : ''
+      );
+
+      // Credenziali
+      setTipoCredenziali(initialOrder.credenziali?.tipo || 'Standard');
+      setNomeUtente(initialOrder.credenziali?.nomeUtente || '');
+      setPassword(initialOrder.credenziali?.password || '');
+      setSpidProvider(initialOrder.credenziali?.spidProvider || 'Poste Italiane');
+      setSpidTelefonoOtp(initialOrder.credenziali?.spidTelefonoOtp || '');
+      setSpidNote(initialOrder.credenziali?.spidNote || '');
+
+      // Referenti
+      setReferenti(
+        initialOrder.referenti && initialOrder.referenti.length > 0
+          ? initialOrder.referenti
+          : [{ id: '1', nome: '', ruolo: '' }]
+      );
+
+      // Emails & Telefoni
+      setEmails(
+        initialOrder.emails && initialOrder.emails.length > 0
+          ? initialOrder.emails
+          : ['']
+      );
+      setTelefoni(
+        initialOrder.telefoni && initialOrder.telefoni.length > 0
+          ? initialOrder.telefoni
+          : [{ id: '1', numero: '', intestatario: '' }]
+      );
+
+      // Materiale
+      setNonPagate(initialOrder.materiale?.nonPagate || '-');
+      setFlusso003(initialOrder.materiale?.flusso003 || '-');
+      setPasswordRicevuta(initialOrder.materiale?.passwordRicevuta || '-');
+      setExportRicevuto(initialOrder.materiale?.exportRicevuto || '-');
+      setExportData(initialOrder.materiale?.exportData || '');
+
+      // Nuovi campi
+      setDataOraAttivazione(initialOrder.dataOraAttivazione || '');
+      setFattoStepPrecedente(initialOrder.fattoStepPrecedente || 'No');
+      setDataOraReport(initialOrder.dataOraReport || '');
+      setDataFattura(initialOrder.dataFattura || '');
+      setHaArretrati(initialOrder.haArretrati ?? false);
+      setFinito(initialOrder.finito || 'No');
+      setGestionale(initialOrder.gestionale || '');
+      setMeseAcquisto(initialOrder.meseAcquisto || 'Aprile');
+      setNote(initialOrder.note || '');
+      setErrorMessage(null);
+    } else {
+      // New Order defaults
+      setNomeComune('');
+      setAnniAllineare('2026 - 2028');
+      setAnniScadenze('2026 - 2028');
+      setAnnoCompetenza(currentYear);
+      setTrimestre(currentQuarter);
+
+      setScadenzeAcquistato('Sì');
+      setScadenzeCompletato('No');
+      setAltriServizi([]);
+      setDataInserimento(new Date().toISOString().split('T')[0]);
+      setImportoArretrati('');
+      setAnniArretratiCosto('');
+      setImportoAllineamento('');
+      setImportoScadenze('');
+      setAltriServiziNome('');
+      setImportoAltriServizi('');
+
+      setTipoCredenziali('Standard');
+      setNomeUtente('');
+      setPassword('');
+      setSpidProvider('Poste Italiane');
+      setSpidTelefonoOtp('');
+      setSpidNote('');
+
+      setReferenti([{ id: '1', nome: '', ruolo: 'Responsabile Tributi' }]);
+      setEmails(['']);
+      setTelefoni([{ id: '1', numero: '', intestatario: '' }]);
+
+      setNonPagate('-');
+      setFlusso003('-');
+      setPasswordRicevuta('-');
+      setExportRicevuto('-');
+      setExportData('');
+
+      setDataOraAttivazione('');
+      setFattoStepPrecedente('No');
+      setDataOraReport('');
+      setDataFattura('');
+      setHaArretrati(false);
+      setFinito('No');
+      setGestionale('Maggioli');
+      setMeseAcquisto('Aprile');
+      setNote('');
+      setErrorMessage(null);
+    }
+  }, [initialOrder, isOpen, currentYear, currentQuarter]);
+
+  if (!isOpen) return null;
+
+  // Handlers for dynamic lists
+  const handleAddReferente = () => {
+    setReferenti([...referenti, { id: Date.now().toString(), nome: '', ruolo: '' }]);
+  };
+
+  const handleRemoveReferente = (index: number) => {
+    if (referenti.length <= 1) return;
+    setReferenti(referenti.filter((_, i) => i !== index));
+  };
+
+  const handleReferenteChange = (index: number, field: 'nome' | 'ruolo', value: string) => {
+    const updated = [...referenti];
+    updated[index][field] = value;
+    setReferenti(updated);
+  };
+
+  const handleAddEmail = () => {
+    setEmails([...emails, '']);
+  };
+
+  const handleRemoveEmail = (index: number) => {
+    if (emails.length <= 1) return;
+    setEmails(emails.filter((_, i) => i !== index));
+  };
+
+  const handleEmailChange = (index: number, val: string) => {
+    const updated = [...emails];
+    updated[index] = val;
+    setEmails(updated);
+  };
+
+  const handleAddTelefono = () => {
+    setTelefoni([...telefoni, { id: Date.now().toString(), numero: '', intestatario: '' }]);
+  };
+
+  const handleRemoveTelefono = (index: number) => {
+    if (telefoni.length <= 1) return;
+    setTelefoni(telefoni.filter((_, i) => i !== index));
+  };
+
+  const handleTelefonoChange = (index: number, field: 'numero' | 'intestatario', val: string) => {
+    const updated = [...telefoni];
+    updated[index][field] = val;
+    setTelefoni(updated);
+  };
+
+  const handleAddSpotService = () => {
+    setAltriServizi([
+      ...altriServizi,
+      { id: `SPOT-${Date.now().toString().slice(-5)}`, nome: '', valore: String(annoCompetenza), importo: 0, completato: 'No' },
+    ]);
+  };
+
+  const handleSpotServiceChange = (
+    index: number,
+    field: keyof ServizioSpotItem,
+    val: string | number
+  ) => {
+    const updated = [...altriServizi];
+    updated[index] = { ...updated[index], [field]: val };
+    setAltriServizi(updated);
+  };
+
+  const handleRemoveSpotService = (index: number) => {
+    setAltriServizi(altriServizi.filter((_, i) => i !== index));
+  };
+
+  const handleReorderList = (list: 'ref' | 'email' | 'tel', fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex) return;
+    if (list === 'ref') {
+      const next = [...referenti];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      setReferenti(next);
+    } else if (list === 'email') {
+      const next = [...emails];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      setEmails(next);
+    } else if (list === 'tel') {
+      const next = [...telefoni];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      setTelefoni(next);
+    }
+  };
+
+  const handleSetAttivazioneNow = () => {
+    const now = new Date();
+    const dStr = now.toLocaleDateString('it-IT');
+    const tStr = now.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    setDataOraAttivazione(`${dStr} ${tStr}`);
+  };
+
+  const handleSetReportNow = () => {
+    const now = new Date();
+    const dStr = now.toLocaleDateString('it-IT');
+    const tStr = now.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    setDataOraReport(`${dStr} ${tStr}`);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = cleanComuneName(nomeComune);
+    if (!cleanName) {
+      setErrorMessage('Per favore inserisci il Nome dell\'Ente prima di salvare.');
+      return;
+    }
+
+    const cleanEmails = emails.map((m) => m.trim()).filter((m) => m.length > 0);
+    const cleanTelefoni = telefoni.filter((t) => t.numero.trim().length > 0);
+    const cleanReferenti = referenti.filter((r) => r.nome.trim().length > 0);
+
+    const cleanAltri = altriServizi
+      .filter((s) => s.nome.trim().length > 0)
+      .map((s) => ({
+        ...s,
+        nome: s.nome.trim(),
+        valore: (s.valore || '').trim(),
+        importo: parseFloat(String(s.importo || 0).replace(',', '.')) || 0,
+      }));
+
+    const parseAmt = (v: string) => {
+      const n = parseFloat((v || '').replace(',', '.'));
+      return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0;
+    };
+
+    const savedOrder: Order = {
+      id: initialOrder ? initialOrder.id : `ORD-${Date.now().toString().slice(-4)}`,
+      nomeComune: cleanName,
+      anniAllineare: anniAllineare.trim(),
+      anniScadenze: anniScadenze.trim(),
+      annoCompetenza,
+      trimestre,
+      servizioScadenze: {
+        acquistato: scadenzeAcquistato,
+        completato: scadenzeCompletato,
+      },
+      altriServizi: cleanAltri,
+      costiServizi: {
+        importoArretrati: parseAmt(importoArretrati),
+        anniArretratiCosto: anniArretratiCosto.trim(),
+        importoAllineamento: parseAmt(importoAllineamento),
+        importoScadenze: parseAmt(importoScadenze),
+        altriServiziNome: altriServiziNome.trim(),
+        importoAltriServizi: parseAmt(importoAltriServizi),
+      },
+      credenziali: {
+        tipo: tipoCredenziali,
+        nomeUtente: nomeUtente.trim(),
+        password: password.trim(),
+        spidProvider: tipoCredenziali === 'SPID' ? spidProvider : undefined,
+        spidTelefonoOtp: tipoCredenziali === 'SPID' ? spidTelefonoOtp.trim() : undefined,
+        spidNote: tipoCredenziali === 'SPID' ? spidNote.trim() : undefined,
+      },
+      referenti: cleanReferenti.length > 0 ? cleanReferenti : [{ id: '1', nome: 'Ufficio Tributi', ruolo: '' }],
+      emails: cleanEmails.length > 0 ? cleanEmails : ['tributi@comune.ente.it'],
+      telefoni: cleanTelefoni,
+      materiale: {
+        nonPagate,
+        flusso003,
+        passwordRicevuta,
+        exportRicevuto,
+        exportData:
+          exportRicevuto === 'In elaborazione'
+            ? exportData.trim() || new Date().toLocaleDateString('it-IT')
+            : undefined,
+      },
+      dataOraInizioLavorazione: initialOrder?.dataOraInizioLavorazione,
+      dataOraAttivazione: dataOraAttivazione.trim() || undefined,
+      fattoStepPrecedente,
+      dataOraReport: dataOraReport.trim() || undefined,
+      dataFattura: dataFattura.trim() || undefined,
+      haArretrati,
+      arretratiFatturati: initialOrder?.arretratiFatturati,
+      anniArretrati: anniArretratiCosto.trim() || initialOrder?.anniArretrati,
+      finito,
+      gestionale: gestionale.trim() || undefined,
+      meseAcquisto,
+      note: note.trim() || undefined,
+      rigaStato: initialOrder?.rigaStato || (finito === 'Sì' ? 'Completato' : 'InCorso'),
+      rigaCompletata: initialOrder?.rigaCompletata ?? (finito === 'Sì'),
+      rigaAnnullata: initialOrder?.rigaAnnullata ?? false,
+      rigaInAttesaOrdine: initialOrder?.rigaInAttesaOrdine,
+      dataInserimento: dataInserimento || (initialOrder ? initialOrder.dataInserimento : new Date().toISOString().split('T')[0]),
+      stato: initialOrder?.stato || 'In attesa materiale',
+      ultimoInvio: initialOrder?.ultimoInvio,
+      storicoModifiche: initialOrder?.storicoModifiche,
+    };
+
+    onSave(savedOrder);
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-white rounded-xl shadow-xl border border-slate-200 max-w-3xl w-full overflow-hidden flex flex-col max-h-[92vh]">
+        {/* Modal Header */}
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/60">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              {initialOrder ? `Modifica Scheda Ente ${initialOrder.id}` : 'Nuova Scheda Ente / Servizio'}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Gestione allineamento, correzione scadenze, referenti, contatti con intestatario, step e gestionale.
+            </p>
+          </div>
+          <button
+            onClick={onClose}
+            className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Error message banner */}
+        {errorMessage && (
+          <div className="bg-rose-50 text-rose-800 px-6 py-2.5 text-xs font-bold border-b border-rose-200 flex items-center justify-between">
+            <span>⚠ {errorMessage}</span>
+            <button
+              type="button"
+              onClick={() => setErrorMessage(null)}
+              className="text-rose-500 hover:text-rose-800"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* Modal Form Body */}
+        <form onSubmit={handleSubmit} className="p-6 space-y-6 overflow-y-auto flex-1 text-xs">
+          {/* Sezione 1: Ente & Servizi Acquistati */}
+          <div className="space-y-3">
+            <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] border-b border-slate-200 pb-1">
+              1. Ente e Servizi (Allineamento & Scadenze)
+            </h4>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="md:col-span-3">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Nome Ente (senza "Comune di") *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="es. Desio oppure Cernusco sul Naviglio"
+                  value={nomeComune}
+                  onChange={(e) => {
+                    setNomeComune(cleanComuneName(e.target.value));
+                    setErrorMessage(null);
+                  }}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Anni Allineamento *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="es. 2026 - 2028"
+                  value={anniAllineare}
+                  onChange={(e) => setAnniAllineare(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Anni Correzione Scadenze
+                </label>
+                <input
+                  type="text"
+                  placeholder="es. 2026 - 2028 o Non acquistato"
+                  value={anniScadenze}
+                  onChange={(e) => setAnniScadenze(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Software Gestionale Ente
+                </label>
+                <input
+                  type="text"
+                  list="gestionali-list"
+                  placeholder="es. Maggioli, Halley, Civilia..."
+                  value={gestionale}
+                  onChange={(e) => setGestionale(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+                <datalist id="gestionali-list">
+                  {COMMON_GESTIONALI.map((g) => (
+                    <option key={g} value={g} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="md:col-span-3">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Finestra Acquisto per Ribaltamento Automatico
+                </label>
+                <select
+                  value={meseAcquisto}
+                  onChange={(e) => setMeseAcquisto(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-medium"
+                >
+                  <option value="Aprile">Aprile (1° Trimestre - al 31/03)</option>
+                  <option value="Maggio - Luglio">Maggio - Luglio (2° Trimestre - al 30/06)</option>
+                  <option value="Agosto - Ottobre">Agosto - Ottobre (3° Trimestre - al 30/09)</option>
+                  <option value="Novembre - Febbraio">Novembre - Febbraio (4° Trimestre - al 31/12)</option>
+                </select>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Se l'ordine copre anni futuri (es. 2027), l'ente verrà collocato automaticamente nel trimestre corrispondente a questo periodo di acquisto.
+                </p>
+              </div>
+            </div>
+
+            {/* Servizio scadenze sub-card */}
+            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 grid grid-cols-2 gap-4">
+              <div>
+                <label className="block font-bold text-slate-900 text-[11px] mb-1">
+                  Scadenze Acquistato:
+                </label>
+                <select
+                  value={scadenzeAcquistato}
+                  onChange={(e) => setScadenzeAcquistato(e.target.value as 'Sì' | 'No')}
+                  className={`w-full px-2.5 py-1 text-xs font-bold rounded-md border ${
+                    scadenzeAcquistato === 'Sì'
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : 'bg-amber-100 text-amber-900 border-amber-300'
+                  }`}
+                >
+                  <option value="Sì">Sì</option>
+                  <option value="No">No</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-900 text-[11px] mb-1">
+                  Scadenze Completato:
+                </label>
+                <select
+                  value={scadenzeCompletato}
+                  onChange={(e) => setScadenzeCompletato(e.target.value as 'Sì' | 'No')}
+                  className={`w-full px-2.5 py-1 text-xs font-bold rounded-md border ${
+                    scadenzeCompletato === 'Sì'
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : 'bg-amber-100 text-amber-900 border-amber-300'
+                  }`}
+                >
+                  <option value="Sì">Sì</option>
+                  <option value="No">No</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Servizi Spot Aggiuntivi (sotto Allineamento e Scadenze) */}
+            <div className="p-3.5 bg-indigo-50/50 rounded-xl border border-indigo-200 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="font-bold text-indigo-950 text-xs">Servizi Spot Aggiuntivi (850399)</span>
+                  <span className="text-[10px] text-indigo-700 ml-2">Appaiono sotto Allineamento e Scadenze (editabili anche dalla tabella)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddSpotService}
+                  className="flex items-center gap-1 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-[11px] font-bold cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Aggiungi Servizio Spot</span>
+                </button>
+              </div>
+
+              {altriServizi.length === 0 ? (
+                <p className="text-[11px] text-slate-500 italic">Nessun servizio spot aggiunto per questo ente.</p>
+              ) : (
+                <div className="space-y-2">
+                  {altriServizi.map((spot, idx) => (
+                    <div key={spot.id || idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded-lg border border-indigo-200/80">
+                      <input
+                        type="text"
+                        placeholder="Nome servizio spot (es. Bonifica)"
+                        value={spot.nome}
+                        onChange={(e) => handleSpotServiceChange(idx, 'nome', e.target.value)}
+                        className="col-span-5 px-2 py-1 text-xs font-semibold border border-slate-300 rounded"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Dettaglio / Anno"
+                        value={spot.valore || ''}
+                        onChange={(e) => handleSpotServiceChange(idx, 'valore', e.target.value)}
+                        className="col-span-3 px-2 py-1 text-xs border border-slate-300 rounded font-mono"
+                      />
+                      <div className="col-span-3 relative">
+                        <span className="absolute left-2 top-1.5 text-slate-400 font-bold">€</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="0.00"
+                          value={spot.importo || ''}
+                          onChange={(e) => handleSpotServiceChange(idx, 'importo', parseFloat(e.target.value) || 0)}
+                          className="w-full pl-5 pr-2 py-1 text-xs font-mono font-bold border border-slate-300 rounded"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveSpotService(idx)}
+                        className="col-span-1 p-1 text-slate-400 hover:text-rose-600 flex justify-center cursor-pointer"
+                        title="Rimuovi servizio spot"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Data Inserimento Ordine & Costi Servizi per Statistiche (850252, 850354, 850244, 850399) */}
+            <div className="p-3.5 bg-emerald-50/50 rounded-xl border border-emerald-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/70 pb-2">
+                <h5 className="font-bold text-emerald-950 text-xs flex items-center gap-1.5">
+                  <Euro className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Data Inserimento Ordine, Periodo & Costi Servizi</span>
+                </h5>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="text-[11px] font-bold text-slate-700">Data Ordine:</label>
+                  <input
+                    type="date"
+                    value={dataInserimento}
+                    onChange={(e) => setDataInserimento(e.target.value)}
+                    className="px-2 py-1 text-xs font-mono font-bold border border-slate-300 rounded bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const inferred = inferPeriodFromOrderDate(dataInserimento);
+                      if (!inferred) return;
+                      setTrimestre(inferred.trimestre);
+                      setAnnoCompetenza(inferred.annoCompetenza);
+                      setMeseAcquisto(inferred.meseAcquistoLabel);
+                    }}
+                    title="Imposta automaticamente Trimestre e Anno di competenza in base alla Data Ordine (es. Maggio -> T2, Settembre -> T3)"
+                    className="px-2 py-1 text-[10px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded cursor-pointer transition"
+                  >
+                    Adatta trimestre a data
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-2.5 bg-white rounded-lg border border-emerald-200/70">
+                <div>
+                  <label className="block font-bold text-slate-700 text-[11px] mb-1">
+                    Anno Competenza Attivo:
+                  </label>
+                  <input
+                    type="number"
+                    min={2020}
+                    max={2040}
+                    value={annoCompetenza}
+                    onChange={(e) => setAnnoCompetenza(parseInt(e.target.value, 10) || currentYear)}
+                    className="w-full px-2.5 py-1 text-xs font-mono font-bold border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 text-[11px] mb-1">
+                    Trimestre / Step Attivo:
+                  </label>
+                  <select
+                    value={trimestre}
+                    onChange={(e) => setTrimestre(e.target.value as Trimestre)}
+                    className="w-full px-2.5 py-1 text-xs font-semibold border border-slate-300 rounded bg-white"
+                  >
+                    {TRIMESTRI.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.nome} (Situazione al {getDataSituazioneTrimestre(t.id, annoCompetenza)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {/* 850252 - Arretrati */}
+                <div className="p-2.5 bg-white rounded-lg border border-slate-200 space-y-1.5">
+                  <label className="block font-extrabold text-amber-900 text-[11px]">
+                    850252 - Arretrati:
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      placeholder="Anni (es. 2018-2025)"
+                      value={anniArretratiCosto}
+                      onChange={(e) => setAnniArretratiCosto(e.target.value)}
+                      className="px-2 py-1 text-xs border border-slate-300 rounded font-mono"
+                    />
+                    <div className="relative">
+                      <span className="absolute left-2 top-1.5 text-slate-400 font-bold">€</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="Importo €"
+                        value={importoArretrati}
+                        onChange={(e) => setImportoArretrati(e.target.value)}
+                        className="w-full pl-5 pr-2 py-1 text-xs font-mono font-bold border border-slate-300 rounded"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 850354 - Allineamento Anno */}
+                <div className="p-2.5 bg-white rounded-lg border border-slate-200 space-y-1.5">
+                  <label className="block font-extrabold text-blue-900 text-[11px]">
+                    850354 - Allineamento {annoCompetenza}:
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-2 top-1.5 text-slate-400 font-bold">€</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="Importo € Allineamento"
+                      value={importoAllineamento}
+                      onChange={(e) => setImportoAllineamento(e.target.value)}
+                      className="w-full pl-5 pr-2 py-1 text-xs font-mono font-bold border border-slate-300 rounded"
+                    />
+                  </div>
+                </div>
+
+                {/* 850244 - Scadenze Anno */}
+                <div className="p-2.5 bg-white rounded-lg border border-slate-200 space-y-1.5">
+                  <label className="block font-extrabold text-emerald-900 text-[11px]">
+                    850244 - Scadenze {annoCompetenza}:
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-2 top-1.5 text-slate-400 font-bold">€</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="Importo € Scadenze"
+                      value={importoScadenze}
+                      onChange={(e) => setImportoScadenze(e.target.value)}
+                      className="w-full pl-5 pr-2 py-1 text-xs font-mono font-bold border border-slate-300 rounded"
+                    />
+                  </div>
+                </div>
+
+                {/* 850399 - Altri servizi (nome personalizzabile) */}
+                <div className="p-2.5 bg-white rounded-lg border border-slate-200 space-y-1.5">
+                  <label className="block font-extrabold text-indigo-900 text-[11px]">
+                    850399 - Altri servizi ({altriServiziNome || '..........'}):
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      placeholder="Sostituisci i puntini..."
+                      value={altriServiziNome}
+                      onChange={(e) => setAltriServiziNome(e.target.value)}
+                      className="px-2 py-1 text-xs border border-slate-300 rounded"
+                    />
+                    <div className="relative">
+                      <span className="absolute left-2 top-1.5 text-slate-400 font-bold">€</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="Importo extra €"
+                        value={importoAltriServizi}
+                        onChange={(e) => setImportoAltriServizi(e.target.value)}
+                        className="w-full pl-5 pr-2 py-1 text-xs font-mono font-bold border border-slate-300 rounded"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Sezione 2: Credenziali di Accesso (MEF o SPID) */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-1">
+              <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                <Shield className="w-3.5 h-3.5 text-blue-600" />
+                <span>2. Credenziali di Accesso</span>
+              </h4>
+
+              <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setTipoCredenziali('MEF')}
+                  className={`px-3 py-1 text-[11px] font-bold rounded-md transition ${
+                    tipoCredenziali === 'MEF' || tipoCredenziali === 'Standard'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Credenziali MEF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTipoCredenziali('SPID')}
+                  className={`px-3 py-1 text-[11px] font-bold rounded-md transition ${
+                    tipoCredenziali === 'SPID'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Credenziali SPID
+                </button>
+              </div>
+            </div>
+
+            {tipoCredenziali === 'SPID' ? (
+              <div className="p-3.5 bg-blue-50/60 rounded-xl border border-blue-200 space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-900 text-xs mb-1">
+                      Fornitore SPID *
+                    </label>
+                    <select
+                      value={spidProvider}
+                      onChange={(e) => setSpidProvider(e.target.value as SpidProvider)}
+                      className="w-full px-3 py-1.5 text-xs border border-blue-300 rounded-lg bg-white font-bold text-slate-800"
+                    >
+                      {SPID_PROVIDERS.map((pr) => (
+                        <option key={pr} value={pr}>
+                          {pr}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-900 text-xs mb-1">
+                      Nome Utente (SPID) *
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="es. RSSMRA80A01F205X"
+                      value={nomeUtente}
+                      onChange={(e) => setNomeUtente(e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs border border-blue-300 rounded-lg bg-white font-mono font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-900 text-xs mb-1">
+                      Password (SPID) *
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Password account SPID"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs border border-blue-300 rounded-lg bg-white font-mono font-bold"
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
+                <div>
+                  <label className="block font-bold text-slate-900 text-xs mb-1">
+                    Nome Utente Portale MEF *
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="es. tributi_mef_ente"
+                    value={nomeUtente}
+                    onChange={(e) => setNomeUtente(e.target.value)}
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-mono font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-900 text-xs mb-1">
+                    Password Portale MEF *
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Password portale MEF"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-mono font-bold"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Sezione 3: Referenti (A parte fra credenziali e contatti) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-1">
+              <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                <User className="w-3.5 h-3.5 text-slate-700" />
+                <span>3. Referenti Ente (A parte)</span>
+              </h4>
+              <button
+                type="button"
+                onClick={handleAddReferente}
+                className="flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-800"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Aggiungi Referente</span>
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {referenti.map((ref, idx) => (
+                <div
+                  key={ref.id || idx}
+                  draggable
+                  onDragStart={() => setDragState({ list: 'ref', index: idx })}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (dragState?.list === 'ref') handleReorderList('ref', dragState.index, idx);
+                    setDragState(null);
+                  }}
+                  className="flex items-center gap-2 bg-slate-50/70 p-1 rounded-lg border border-transparent hover:border-slate-200"
+                >
+                  <span className="cursor-grab text-slate-400 hover:text-slate-600 px-0.5" title="Trascina per riordinare">
+                    <GripVertical className="w-3.5 h-3.5" />
+                  </span>
+                  <input
+                    type="text"
+                    placeholder="Nome e Cognome referente (es. Dott. Roberto Mariani)"
+                    value={ref.nome}
+                    onChange={(e) => handleReferenteChange(idx, 'nome', e.target.value)}
+                    className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-lg font-medium bg-white"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Ruolo / Ufficio (es. Resp. Tributi)"
+                    value={ref.ruolo || ''}
+                    onChange={(e) => handleReferenteChange(idx, 'ruolo', e.target.value)}
+                    className="w-48 px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                  />
+                  {referenti.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveReferente(idx)}
+                      className="p-1.5 text-slate-400 hover:text-red-600 rounded-md"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Sezione 4: Contatti (Email e Telefoni con Intestatario - Drag & Drop) */}
+          <div className="space-y-3">
+            <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] border-b border-slate-200 pb-1">
+              4. Contatti (Email e Telefoni con Intestatario · Trascina per ordinare)
+            </h4>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Emails */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="font-semibold text-slate-700 flex items-center gap-1">
+                    <Mail className="w-3 h-3 text-slate-500" />
+                    <span>Indirizzi Email</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleAddEmail}
+                    className="text-[11px] font-semibold text-blue-600 hover:text-blue-800"
+                  >
+                    + Aggiungi Email
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  {emails.map((em, idx) => (
+                    <div
+                      key={idx}
+                      draggable
+                      onDragStart={() => setDragState({ list: 'email', index: idx })}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={() => {
+                        if (dragState?.list === 'email') handleReorderList('email', dragState.index, idx);
+                        setDragState(null);
+                      }}
+                      className="flex items-center gap-1.5"
+                    >
+                      <span className="cursor-grab text-slate-400 hover:text-slate-600" title="Trascina per riordinare">
+                        <GripVertical className="w-3.5 h-3.5" />
+                      </span>
+                      <input
+                        type="email"
+                        placeholder="es. tributi@comune.ente.it"
+                        value={em}
+                        onChange={(e) => handleEmailChange(idx, e.target.value)}
+                        className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                      {emails.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveEmail(idx)}
+                          className="p-1.5 text-slate-400 hover:text-red-600"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Telefoni con intestatario */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="font-semibold text-slate-700 flex items-center gap-1">
+                    <Phone className="w-3 h-3 text-slate-500" />
+                    <span>Telefoni (con Intestatario)</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleAddTelefono}
+                    className="text-[11px] font-semibold text-blue-600 hover:text-blue-800"
+                  >
+                    + Aggiungi Telefono
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  {telefoni.map((tel, idx) => (
+                    <div
+                      key={tel.id || idx}
+                      draggable
+                      onDragStart={() => setDragState({ list: 'tel', index: idx })}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={() => {
+                        if (dragState?.list === 'tel') handleReorderList('tel', dragState.index, idx);
+                        setDragState(null);
+                      }}
+                      className="flex items-center gap-1.5"
+                    >
+                      <span className="cursor-grab text-slate-400 hover:text-slate-600" title="Trascina per riordinare">
+                        <GripVertical className="w-3.5 h-3.5" />
+                      </span>
+                      <input
+                        type="tel"
+                        placeholder="Numero (es. 0362 3921)"
+                        value={tel.numero}
+                        onChange={(e) => handleTelefonoChange(idx, 'numero', e.target.value)}
+                        className="w-32 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg font-mono"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Nome intestatario (es. Mariani)"
+                        value={tel.intestatario || ''}
+                        onChange={(e) => handleTelefonoChange(idx, 'intestatario', e.target.value)}
+                        className="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                      {telefoni.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveTelefono(idx)}
+                          className="p-1.5 text-slate-400 hover:text-red-600"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Sezione 5: Materiale Inviato (4 Voci) */}
+          <div className="space-y-3">
+            <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] border-b border-slate-200 pb-1">
+              5. Materiale Inviato (4 Voci)
+            </h4>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                <label className="block font-bold text-center text-slate-900 text-[11px] mb-1">Non pagate:</label>
+                <select
+                  value={nonPagate}
+                  onChange={(e) => setNonPagate(e.target.value as StatoMaterialeConFareSenza)}
+                  className={`w-full px-2 py-1 text-xs font-bold text-center rounded-md border cursor-pointer ${
+                    nonPagate === 'Sì'
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : nonPagate === 'No'
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : nonPagate === 'Fare senza'
+                      ? 'bg-sky-100 text-sky-900 border-sky-300'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  <option value="-">-</option>
+                  <option value="Sì">Sì</option>
+                  <option value="No">No</option>
+                  <option value="Fare senza">Fare senza</option>
+                </select>
+              </div>
+
+              <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                <label className="block font-bold text-center text-slate-900 text-[11px] mb-1">003:</label>
+                <select
+                  value={flusso003}
+                  onChange={(e) => setFlusso003(e.target.value as StatoMaterialeConFareSenza)}
+                  className={`w-full px-2 py-1 text-xs font-bold text-center rounded-md border cursor-pointer ${
+                    flusso003 === 'Sì'
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : flusso003 === 'No'
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : flusso003 === 'Fare senza'
+                      ? 'bg-sky-100 text-sky-900 border-sky-300'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  <option value="-">-</option>
+                  <option value="Sì">Sì</option>
+                  <option value="No">No</option>
+                  <option value="Fare senza">Fare senza</option>
+                </select>
+              </div>
+
+              <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                <label className="block font-bold text-center text-slate-900 text-[11px] mb-1">Password:</label>
+                <select
+                  value={passwordRicevuta}
+                  onChange={(e) => setPasswordRicevuta(e.target.value as StatoSemplice)}
+                  className={`w-full px-2 py-1 text-xs font-bold text-center rounded-md border cursor-pointer ${
+                    passwordRicevuta === 'Sì'
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : passwordRicevuta === 'No'
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  <option value="-">-</option>
+                  <option value="Sì">Sì</option>
+                  <option value="No">No</option>
+                </select>
+              </div>
+
+              <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                <label className="block font-bold text-center text-slate-900 text-[11px] mb-1">Export:</label>
+                <select
+                  value={exportRicevuto}
+                  onChange={(e) => {
+                    const nextVal = e.target.value as StatoExport;
+                    setExportRicevuto(nextVal);
+                    if (nextVal === 'In elaborazione') {
+                      if (exportRicevuto !== 'In elaborazione' || !exportData.trim()) {
+                        setExportData(new Date().toLocaleDateString('it-IT'));
+                      }
+                    } else {
+                      setExportData('');
+                    }
+                  }}
+                  className={`w-full px-2 py-1 text-xs font-bold text-center rounded-md border cursor-pointer ${
+                    exportRicevuto === 'Sì'
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : exportRicevuto === 'No'
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : exportRicevuto === 'In elaborazione'
+                      ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  <option value="-">-</option>
+                  <option value="Sì">Sì</option>
+                  <option value="No">No</option>
+                  <option value="In elaborazione">
+                    {exportRicevuto === 'In elaborazione' && exportData
+                      ? `In elaborazione ${exportData}`
+                      : 'In elaborazione'}
+                  </option>
+                </select>
+                {exportRicevuto === 'In elaborazione' && (
+                  <input
+                    type="text"
+                    value={exportData}
+                    onChange={(e) => setExportData(e.target.value)}
+                    placeholder="gg/mm/aaaa"
+                    className="mt-1.5 w-full px-2 py-0.5 text-[11px] font-mono text-center border border-indigo-300 rounded bg-white text-indigo-950"
+                    title="Data automatica Export in elaborazione"
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Sezione 6: Step, Attivazione, Report, Fattura & Finito */}
+          <div className="space-y-3">
+            <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] border-b border-slate-200 pb-1">
+              6. Avanzamento Lavorazioni (Attivazione, Step, Report, Fattura, Finito)
+            </h4>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {/* Data e ora attivazione */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-slate-700">Data/Ora Attivazione</label>
+                  <button
+                    type="button"
+                    onClick={handleSetAttivazioneNow}
+                    className="text-[10px] text-blue-600 font-semibold hover:underline"
+                  >
+                    Imposta Ora
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  placeholder="es. 24/10/2026 10:30"
+                  value={dataOraAttivazione}
+                  onChange={(e) => setDataOraAttivazione(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+
+              {/* Fatto step precedente */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Fatto Step Precedente (da T2 in poi)
+                </label>
+                <select
+                  value={fattoStepPrecedente}
+                  onChange={(e) => setFattoStepPrecedente(e.target.value as StatoSemplice)}
+                  className={`w-full px-2.5 py-1.5 text-xs font-bold rounded-lg border ${
+                    fattoStepPrecedente === 'Sì'
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : 'bg-amber-100 text-amber-900 border-amber-300'
+                  }`}
+                >
+                  <option value="Sì">Sì</option>
+                  <option value="No">No</option>
+                </select>
+              </div>
+
+              {/* Finito */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Finito (Lavorazione Conclusa)
+                </label>
+                <select
+                  value={finito}
+                  onChange={(e) => setFinito(e.target.value as StatoSemplice)}
+                  className={`w-full px-2.5 py-1.5 text-xs font-bold rounded-lg border ${
+                    finito === 'Sì'
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : 'bg-amber-100 text-amber-900 border-amber-300'
+                  }`}
+                >
+                  <option value="Sì">Sì</option>
+                  <option value="No">No</option>
+                </select>
+              </div>
+
+              {/* Data e ora Report (Inseribile SEMPRE anche al 1° Trimestre) */}
+              <div className="md:col-span-3 p-3 bg-slate-50 rounded-lg border border-slate-200">
+                <div className="flex items-center justify-between mb-1">
+                  <div>
+                    <span className="font-bold text-slate-900 text-xs">Data e Ora Invio Report</span>
+                    <span className="text-[10px] text-emerald-700 font-semibold ml-2">
+                      (Inseribile sempre in qualsiasi trimestre)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSetReportNow}
+                    className="text-[10px] text-blue-700 font-bold hover:underline"
+                  >
+                    Imposta Adesso
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  placeholder="es. 15/04/2026 11:30"
+                  value={dataOraReport}
+                  onChange={(e) => setDataOraReport(e.target.value)}
+                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-mono"
+                />
+              </div>
+
+              {/* Fatturazione: Solo a Gennaio (4° Trimestre) a meno che non ci siano arretrati (calcolati in automatico) */}
+              <div className="md:col-span-3 p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-2">
+                {(() => {
+                  const autoArretrati = calcolaArretratiOrdine({ anniAllineare, haArretrati }, annoCompetenza);
+                  const canFatturare = trimestre === 'T4_GENNAIO' || autoArretrati.haArretrati || haArretrati;
+
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-bold text-slate-900 text-xs">Data Fatturazione</span>
+                          <span className="text-[11px] text-slate-500 ml-2">
+                            (Inseribile a Gennaio, oppure subito se presenti arretrati)
+                          </span>
+                        </div>
+
+                        {autoArretrati.haArretrati ? (
+                          <span className="text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded">
+                            ⚠️ Arretrati rilevati automaticamente: {autoArretrati.anniArretrati || 'Precedenti'}
+                          </span>
+                        ) : (
+                          <label className="flex items-center gap-1.5 px-2.5 py-1 bg-white rounded-md border border-slate-300 text-[11px] font-semibold text-slate-700 cursor-pointer hover:bg-slate-50">
+                            <input
+                              type="checkbox"
+                              checked={haArretrati}
+                              onChange={(e) => setHaArretrati(e.target.checked)}
+                              className="rounded text-blue-600 focus:ring-blue-500"
+                            />
+                            <span>Forza Arretrati Manualmente</span>
+                          </label>
+                        )}
+                      </div>
+
+                      {autoArretrati.haArretrati && (
+                        <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 p-2 rounded">
+                          L'ordine include anni precedenti al {annoCompetenza} (anni arretrati da fatturare: <strong>{autoArretrati.anniArretrati}</strong>). La fatturazione è automaticamente abilitata senza dover attendere Gennaio.
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1">
+                          <input
+                            type="text"
+                            disabled={!canFatturare}
+                            placeholder={
+                              canFatturare
+                                ? "es. 20/01/2027 oppure 2027-01-20"
+                                : "Disponibile solo a Gennaio (nessun anno arretrato rilevato nell'ordine)"
+                            }
+                            value={dataFattura}
+                            onChange={(e) => setDataFattura(e.target.value)}
+                            className={`w-full px-3 py-1.5 text-xs rounded-lg border font-mono ${
+                              canFatturare
+                                ? 'bg-white border-slate-300 text-slate-900'
+                                : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                            }`}
+                          />
+                        </div>
+                        {canFatturare && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const now = new Date();
+                              setDataFattura(now.toLocaleDateString('it-IT'));
+                            }}
+                            className="px-3 py-1.5 text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition whitespace-nowrap"
+                          >
+                            Imposta Oggi
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+
+            {/* Anteprima Date Email Calcolate Automaticamente */}
+            {(() => {
+              const previewDates = calculateOrderEmailDates({
+                annoCompetenza,
+                trimestre,
+                anniAllineare,
+                anniArretrati: anniArretratiCosto || initialOrder?.anniArretrati,
+                costiServizi: { anniArretratiCosto },
+                fattoStepPrecedente,
+                haArretrati,
+                arretratiFatturati: initialOrder?.arretratiFatturati,
+                materiale: { nonPagate, flusso003, passwordRicevuta, exportRicevuto },
+              });
+              return (
+                <div className="p-3 bg-blue-50/70 rounded-lg border border-blue-200 space-y-1.5">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <span className="font-bold text-blue-950 text-xs flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Anteprima Date Calcolate per Email (Non pagate & Flusso 003)</span>
+                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {previewDates.hasPre2019Arrears && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-100 text-amber-900 border border-amber-300">
+                          Arretrati &lt; 2019 esenti 003
+                        </span>
+                      )}
+                      {previewDates.includePreviousQuarters && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-indigo-100 text-indigo-900 border border-indigo-300">
+                          Include trimestri prec.
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                    <div className="px-2.5 py-1.5 bg-white rounded border border-blue-200/80">
+                      <span className="text-slate-500">Fatture non pagate al:</span>{' '}
+                      <strong className="font-mono text-slate-900">{previewDates.dataNonPagate}</strong>
+                    </div>
+                    <div className="px-2.5 py-1.5 bg-white rounded border border-blue-200/80">
+                      <span className="text-slate-500">Pagamenti Flusso 003:</span>{' '}
+                      <strong className="font-mono text-slate-900">{previewDates.periodo003}</strong>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Sezione 7: Note Varie */}
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Note Varie Operative
+            </label>
+            <textarea
+              rows={2}
+              placeholder="Inserisci note varie sull'ente, accordi, particolarità..."
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          {/* Footer */}
+          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition"
+            >
+              Annulla
+            </button>
+            <button
+              type="submit"
+              className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition shadow-xs"
+            >
+              <Check className="w-4 h-4" />
+              <span>Salva Scheda Ente</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

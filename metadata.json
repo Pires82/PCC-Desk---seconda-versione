@@ -1,0 +1,6 @@
+{
+  "name": "OmniaDesk - Gestionale Ordini & Automazione Outlook",
+  "description": "Mini gestionale ordini per servizi con automazione programmata di email Outlook, gestione template con segnaposto e generatore di script Python per Windows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
