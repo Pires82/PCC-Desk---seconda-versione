@@ -15,6 +15,7 @@ import {
   Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import { MASTER_ADMIN_EMAIL, sha256Hex } from '../utils/security';
 import {
   Order,
   EmailTemplate,
@@ -23,6 +24,7 @@ import {
   PlaceholderDefinition,
   DriveSyncTarget,
   SecurityConfig,
+  WorkspaceContext,
 } from '../types';
 
 export function sanitizeDocId(rawId: string): string {
@@ -38,7 +40,49 @@ function clampStr(val: unknown, maxLen: number, fallback = ''): string {
   return String(val).slice(0, maxLen);
 }
 
-export function buildOrderPayload(order: Order, uid: string, isCreate: boolean) {
+export function normalizeAuthorizedEmails(emails?: (string | null | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of emails || []) {
+    const clean = (raw || '').trim().toLowerCase().slice(0, 200);
+    if (clean && clean.includes('@') && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+      if (out.length >= 5) break;
+    }
+  }
+  return out;
+}
+
+export async function emailToAccessDocId(email: string): Promise<string> {
+  const digest = await sha256Hex(email.trim().toLowerCase());
+  return `ACC_${digest.slice(0, 40)}`;
+}
+
+function buildScopedCollectionQuery(
+  workspaceUid: string,
+  colName: string,
+  viewerEmail?: string | null,
+  isCollaborator?: boolean
+) {
+  if (isCollaborator && viewerEmail) {
+    return query(
+      collection(db, 'users', workspaceUid, colName),
+      where('authorizedEmails', 'array-contains', viewerEmail.trim().toLowerCase())
+    );
+  }
+  return query(
+    collection(db, 'users', workspaceUid, colName),
+    where('ownerId', '==', workspaceUid)
+  );
+}
+
+export function buildOrderPayload(
+  order: Order,
+  workspaceUid: string,
+  isCreate: boolean,
+  authorizedEmails?: string[]
+) {
   const safeId = sanitizeDocId(order.id);
   const cleanReferenti = (order.referenti || []).slice(0, 20).map((r) => ({
     id: sanitizeDocId(r.id || `ref_${Math.random().toString(36).slice(2, 7)}`),
@@ -111,7 +155,10 @@ export function buildOrderPayload(order: Order, uid: string, isCreate: boolean) 
     dettaglio: clampStr(entry.dettaglio || '', 500),
   }));
 
+  const cleanAuth = normalizeAuthorizedEmails(authorizedEmails);
+
   const base: Record<string, unknown> = {
+    ...(cleanAuth.length > 0 ? { authorizedEmails: cleanAuth } : {}),
     nomeComune: clampStr(order.nomeComune || 'Ente', 200, 'Ente'),
     anniAllineare: clampStr(order.anniAllineare ?? '-', 100),
     anniScadenze: clampStr(order.anniScadenze ?? 'Non acquistato', 100),
@@ -164,16 +211,23 @@ export function buildOrderPayload(order: Order, uid: string, isCreate: boolean) 
 
   if (isCreate) {
     base.id = safeId;
-    base.ownerId = uid;
+    base.ownerId = workspaceUid;
     base.createdAt = serverTimestamp();
   }
 
   return { safeId, payload: base };
 }
 
-export function buildTemplatePayload(tpl: EmailTemplate, uid: string, isCreate: boolean) {
+export function buildTemplatePayload(
+  tpl: EmailTemplate,
+  workspaceUid: string,
+  isCreate: boolean,
+  authorizedEmails?: string[]
+) {
   const safeId = sanitizeDocId(tpl.id);
+  const cleanAuth = normalizeAuthorizedEmails(authorizedEmails);
   const base: Record<string, unknown> = {
+    ...(cleanAuth.length > 0 ? { authorizedEmails: cleanAuth } : {}),
     nome: clampStr(tpl.nome || 'Modello', 200, 'Modello'),
     descrizione: clampStr(tpl.descrizione || '', 500),
     oggetto: clampStr(tpl.oggetto || 'Comunicazione', 300, 'Comunicazione'),
@@ -185,15 +239,22 @@ export function buildTemplatePayload(tpl: EmailTemplate, uid: string, isCreate: 
   };
   if (isCreate) {
     base.id = safeId;
-    base.ownerId = uid;
+    base.ownerId = workspaceUid;
     base.createdAt = serverTimestamp();
   }
   return { safeId, payload: base };
 }
 
-export function buildRulePayload(rule: AutomationRule, uid: string, isCreate: boolean) {
+export function buildRulePayload(
+  rule: AutomationRule,
+  workspaceUid: string,
+  isCreate: boolean,
+  authorizedEmails?: string[]
+) {
   const safeId = sanitizeDocId(rule.id);
+  const cleanAuth = normalizeAuthorizedEmails(authorizedEmails);
   const base: Record<string, unknown> = {
+    ...(cleanAuth.length > 0 ? { authorizedEmails: cleanAuth } : {}),
     nome: clampStr(rule.nome || 'Regola', 200, 'Regola'),
     descrizione: clampStr(rule.descrizione || '', 500),
     templateId: sanitizeDocId(rule.templateId || 'TPL_DEFAULT'),
@@ -226,19 +287,25 @@ export function buildRulePayload(rule: AutomationRule, uid: string, isCreate: bo
   };
   if (isCreate) {
     base.id = safeId;
-    base.ownerId = uid;
+    base.ownerId = workspaceUid;
     base.createdAt = serverTimestamp();
   }
   return { safeId, payload: base };
 }
 
-export function buildLogPayload(log: EmailLog, uid: string) {
+export function buildLogPayload(
+  log: EmailLog,
+  workspaceUid: string,
+  authorizedEmails?: string[]
+) {
   const safeId = sanitizeDocId(log.id);
+  const cleanAuth = normalizeAuthorizedEmails(authorizedEmails);
   return {
     safeId,
     payload: {
       id: safeId,
-      ownerId: uid,
+      ownerId: workspaceUid,
+      ...(cleanAuth.length > 0 ? { authorizedEmails: cleanAuth } : {}),
       dataInvio: clampStr(log.dataInvio || new Date().toISOString(), 60),
       comune: clampStr(log.comune || '-', 200),
       email: clampStr(log.email || '-', 500),
@@ -254,51 +321,235 @@ export function buildLogPayload(log: EmailLog, uid: string) {
   };
 }
 
-export async function ensureUserWorkspace(user: User): Promise<void> {
+export async function ensureUserWorkspace(
+  user: User,
+  preferredSharedWorkEmail = ''
+): Promise<{ sharedWorkEmail: string; authorizedEmails: string[] }> {
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
+  const ownerEmail = clampStr((user.email || '').trim().toLowerCase(), 200);
   try {
     const snap = await getDoc(userRef);
     if (!snap.exists()) {
+      const cleanWork = preferredSharedWorkEmail.trim().toLowerCase();
+      const effectiveWork = cleanWork && cleanWork !== ownerEmail && cleanWork.includes('@') ? cleanWork : '';
+      const authorizedEmails = normalizeAuthorizedEmails([ownerEmail, effectiveWork]);
       await setDoc(userRef, {
         uid: user.uid,
-        email: clampStr(user.email || '', 200),
+        email: ownerEmail,
         displayName: clampStr(user.displayName || '', 150),
+        sharedWorkEmail: effectiveWork,
+        authorizedEmails,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      return { sharedWorkEmail: effectiveWork, authorizedEmails };
     } else {
+      const data = snap.data() as Record<string, unknown>;
+      const cloudWork = clampStr(data.sharedWorkEmail || '', 200).trim().toLowerCase();
+      const candidateWork =
+        cloudWork ||
+        (preferredSharedWorkEmail.trim().toLowerCase() !== ownerEmail
+          ? preferredSharedWorkEmail.trim().toLowerCase()
+          : '');
+      const effectiveWork =
+        candidateWork && candidateWork !== ownerEmail && candidateWork.includes('@') ? candidateWork : '';
+      const authorizedEmails = normalizeAuthorizedEmails([
+        ownerEmail,
+        effectiveWork,
+        ...(Array.isArray(data.authorizedEmails) ? (data.authorizedEmails as string[]) : []),
+      ]);
       await updateDoc(userRef, {
-        email: clampStr(user.email || '', 200),
+        email: ownerEmail,
         displayName: clampStr(user.displayName || '', 150),
+        sharedWorkEmail: effectiveWork,
+        authorizedEmails,
         updatedAt: serverTimestamp(),
       });
+      return { sharedWorkEmail: effectiveWork, authorizedEmails };
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, userPath);
   }
 }
 
+export async function resolveWorkspaceContext(
+  user: User,
+  preferredLocalWorkEmail = ''
+): Promise<WorkspaceContext> {
+  const myEmail = (user.email || '').trim().toLowerCase();
+
+  // Check if this Google account is authorized as a collaborator on another user's shared workspace
+  if (myEmail && myEmail !== MASTER_ADMIN_EMAIL.toLowerCase()) {
+    try {
+      const accessId = await emailToAccessDocId(myEmail);
+      const accessSnap = await getDoc(doc(db, 'workspaceAccess', accessId));
+      if (accessSnap.exists()) {
+        const accessData = accessSnap.data() as Record<string, unknown>;
+        const targetWorkspaceId = clampStr(accessData.workspaceId || '', 128);
+        const targetOwnerEmail = clampStr(accessData.ownerEmail || '', 200).toLowerCase();
+        if (targetWorkspaceId && targetWorkspaceId !== user.uid) {
+          const ownerDocSnap = await getDoc(doc(db, 'users', targetWorkspaceId));
+          if (ownerDocSnap.exists()) {
+            const ownerData = ownerDocSnap.data() as Record<string, unknown>;
+            const ownerAuthEmails = normalizeAuthorizedEmails(
+              Array.isArray(ownerData.authorizedEmails)
+                ? (ownerData.authorizedEmails as string[])
+                : [targetOwnerEmail, myEmail]
+            );
+            if (ownerAuthEmails.includes(myEmail)) {
+              return {
+                workspaceUid: targetWorkspaceId,
+                isCollaborator: true,
+                ownerEmail: targetOwnerEmail || clampStr(ownerData.email || '', 200).toLowerCase(),
+                sharedWorkEmail: myEmail,
+                authorizedEmails: ownerAuthEmails,
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // No shared invite found or access denied — fall back cleanly to user's own workspace
+    }
+  }
+
+  const ws = await ensureUserWorkspace(user, preferredLocalWorkEmail);
+  return {
+    workspaceUid: user.uid,
+    isCollaborator: false,
+    ownerEmail: myEmail,
+    sharedWorkEmail: ws.sharedWorkEmail,
+    authorizedEmails: ws.authorizedEmails,
+  };
+}
+
+export async function syncSharedWorkEmailInCloud(
+  ownerUser: User,
+  nextWorkEmail: string,
+  previousWorkEmail = ''
+): Promise<{ sharedWorkEmail: string; authorizedEmails: string[] }> {
+  const uid = ownerUser.uid;
+  const ownerEmail = (ownerUser.email || '').trim().toLowerCase();
+  const cleanNext = nextWorkEmail.trim().toLowerCase();
+  const effectiveNext =
+    cleanNext && cleanNext !== ownerEmail && cleanNext.includes('@') ? cleanNext : '';
+  const authorizedEmails = normalizeAuthorizedEmails([ownerEmail, effectiveNext]);
+
+  const userRef = doc(db, 'users', uid);
+  const userSnap = await getDoc(userRef);
+  const prevCloudWork = userSnap.exists()
+    ? clampStr((userSnap.data() as Record<string, unknown>).sharedWorkEmail || '', 200)
+        .trim()
+        .toLowerCase()
+    : '';
+  const effectivePrev = (previousWorkEmail || prevCloudWork).trim().toLowerCase();
+
+  try {
+    if (userSnap.exists()) {
+      await updateDoc(userRef, {
+        sharedWorkEmail: effectiveNext,
+        authorizedEmails,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(userRef, {
+        uid,
+        email: ownerEmail,
+        displayName: clampStr(ownerUser.displayName || '', 150),
+        sharedWorkEmail: effectiveNext,
+        authorizedEmails,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // Remove previous collaborator mapping if changed/cleared
+    if (effectivePrev && effectivePrev !== effectiveNext) {
+      const oldAccessId = await emailToAccessDocId(effectivePrev);
+      await deleteDoc(doc(db, 'workspaceAccess', oldAccessId)).catch(() => {});
+    }
+
+    // Create/update deterministic collaborator mapping
+    if (effectiveNext) {
+      const newAccessId = await emailToAccessDocId(effectiveNext);
+      const accessRef = doc(db, 'workspaceAccess', newAccessId);
+      const existingAccess = await getDoc(accessRef).catch(() => null);
+      if (existingAccess && existingAccess.exists()) {
+        await updateDoc(accessRef, {
+          collaboratorEmail: effectiveNext,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(accessRef, {
+          id: newAccessId,
+          ownerId: uid,
+          workspaceId: uid,
+          ownerEmail,
+          collaboratorEmail: effectiveNext,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    // Propagate authorizedEmails across all existing subcollection docs so list queries work for the collaborator
+    const subcollections = [
+      'orders',
+      'templates',
+      'rules',
+      'logs',
+      'placeholders',
+      'driveTargets',
+      'security',
+    ] as const;
+
+    for (const colName of subcollections) {
+      const snap = await getDocs(
+        query(collection(db, 'users', uid, colName), where('ownerId', '==', uid))
+      );
+      if (snap.empty) continue;
+      const docs = snap.docs;
+      for (let i = 0; i < docs.length; i += 400) {
+        const chunk = docs.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const d of chunk) {
+          batch.update(d.ref, {
+            authorizedEmails,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+  }
+
+  return { sharedWorkEmail: effectiveNext, authorizedEmails };
+}
+
 export async function migrateLocalDataToCloudIfNeeded(
-  uid: string,
+  workspaceUid: string,
   localOrders: Order[],
   localTemplates: EmailTemplate[],
   localRules: AutomationRule[],
   localLogs: EmailLog[],
-  localPlaceholders: PlaceholderDefinition[] = []
+  localPlaceholders: PlaceholderDefinition[] = [],
+  authorizedEmails?: string[]
 ): Promise<{ migratedCount: number }> {
   let migratedCount = 0;
 
-  const ordersPath = `users/${uid}/orders`;
+  const ordersPath = `users/${workspaceUid}/orders`;
   try {
     const existingOrders = await getDocs(
-      query(collection(db, 'users', uid, 'orders'), where('ownerId', '==', uid))
+      query(collection(db, 'users', workspaceUid, 'orders'), where('ownerId', '==', workspaceUid))
     );
     if (existingOrders.empty && localOrders.length > 0) {
       const batch = writeBatch(db);
       for (const o of localOrders) {
-        const { safeId, payload } = buildOrderPayload(o, uid, true);
-        batch.set(doc(db, 'users', uid, 'orders', safeId), payload);
+        const { safeId, payload } = buildOrderPayload(o, workspaceUid, true, authorizedEmails);
+        batch.set(doc(db, 'users', workspaceUid, 'orders', safeId), payload);
         migratedCount++;
       }
       await batch.commit();
@@ -307,16 +558,16 @@ export async function migrateLocalDataToCloudIfNeeded(
     handleFirestoreError(err, OperationType.WRITE, ordersPath);
   }
 
-  const templatesPath = `users/${uid}/templates`;
+  const templatesPath = `users/${workspaceUid}/templates`;
   try {
     const existingTemplates = await getDocs(
-      query(collection(db, 'users', uid, 'templates'), where('ownerId', '==', uid))
+      query(collection(db, 'users', workspaceUid, 'templates'), where('ownerId', '==', workspaceUid))
     );
     if (existingTemplates.empty && localTemplates.length > 0) {
       const batch = writeBatch(db);
       for (const t of localTemplates) {
-        const { safeId, payload } = buildTemplatePayload(t, uid, true);
-        batch.set(doc(db, 'users', uid, 'templates', safeId), payload);
+        const { safeId, payload } = buildTemplatePayload(t, workspaceUid, true, authorizedEmails);
+        batch.set(doc(db, 'users', workspaceUid, 'templates', safeId), payload);
       }
       await batch.commit();
     }
@@ -324,16 +575,16 @@ export async function migrateLocalDataToCloudIfNeeded(
     handleFirestoreError(err, OperationType.WRITE, templatesPath);
   }
 
-  const rulesPath = `users/${uid}/rules`;
+  const rulesPath = `users/${workspaceUid}/rules`;
   try {
     const existingRules = await getDocs(
-      query(collection(db, 'users', uid, 'rules'), where('ownerId', '==', uid))
+      query(collection(db, 'users', workspaceUid, 'rules'), where('ownerId', '==', workspaceUid))
     );
     if (existingRules.empty && localRules.length > 0) {
       const batch = writeBatch(db);
       for (const r of localRules) {
-        const { safeId, payload } = buildRulePayload(r, uid, true);
-        batch.set(doc(db, 'users', uid, 'rules', safeId), payload);
+        const { safeId, payload } = buildRulePayload(r, workspaceUid, true, authorizedEmails);
+        batch.set(doc(db, 'users', workspaceUid, 'rules', safeId), payload);
       }
       await batch.commit();
     }
@@ -341,16 +592,16 @@ export async function migrateLocalDataToCloudIfNeeded(
     handleFirestoreError(err, OperationType.WRITE, rulesPath);
   }
 
-  const logsPath = `users/${uid}/logs`;
+  const logsPath = `users/${workspaceUid}/logs`;
   try {
     const existingLogs = await getDocs(
-      query(collection(db, 'users', uid, 'logs'), where('ownerId', '==', uid))
+      query(collection(db, 'users', workspaceUid, 'logs'), where('ownerId', '==', workspaceUid))
     );
     if (existingLogs.empty && localLogs.length > 0) {
       const batch = writeBatch(db);
       for (const l of localLogs.slice(0, 100)) {
-        const { safeId, payload } = buildLogPayload(l, uid);
-        batch.set(doc(db, 'users', uid, 'logs', safeId), payload);
+        const { safeId, payload } = buildLogPayload(l, workspaceUid, authorizedEmails);
+        batch.set(doc(db, 'users', workspaceUid, 'logs', safeId), payload);
       }
       await batch.commit();
     }
@@ -358,16 +609,16 @@ export async function migrateLocalDataToCloudIfNeeded(
     handleFirestoreError(err, OperationType.WRITE, logsPath);
   }
 
-  const phPath = `users/${uid}/placeholders`;
+  const phPath = `users/${workspaceUid}/placeholders`;
   try {
     const existingPh = await getDocs(
-      query(collection(db, 'users', uid, 'placeholders'), where('ownerId', '==', uid))
+      query(collection(db, 'users', workspaceUid, 'placeholders'), where('ownerId', '==', workspaceUid))
     );
     if (existingPh.empty && localPlaceholders.length > 0) {
       const batch = writeBatch(db);
       for (const p of localPlaceholders) {
-        const { safeId, payload } = buildPlaceholderPayload(p, uid, true);
-        batch.set(doc(db, 'users', uid, 'placeholders', safeId), payload);
+        const { safeId, payload } = buildPlaceholderPayload(p, workspaceUid, true, authorizedEmails);
+        batch.set(doc(db, 'users', workspaceUid, 'placeholders', safeId), payload);
       }
       await batch.commit();
     }
@@ -379,12 +630,14 @@ export async function migrateLocalDataToCloudIfNeeded(
 }
 
 export function subscribeUserOrders(
-  uid: string,
+  workspaceUid: string,
   onData: (orders: Order[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  viewerEmail?: string | null,
+  isCollaborator = false
 ): Unsubscribe {
-  const path = `users/${uid}/orders`;
-  const q = query(collection(db, 'users', uid, 'orders'), where('ownerId', '==', uid));
+  const path = `users/${workspaceUid}/orders`;
+  const q = buildScopedCollectionQuery(workspaceUid, 'orders', viewerEmail, isCollaborator);
   return onSnapshot(
     q,
     (snap) => {
@@ -419,11 +672,13 @@ export function subscribeUserOrders(
 }
 
 export function subscribeUserTemplates(
-  uid: string,
-  onData: (templates: EmailTemplate[]) => void
+  workspaceUid: string,
+  onData: (templates: EmailTemplate[]) => void,
+  viewerEmail?: string | null,
+  isCollaborator = false
 ): Unsubscribe {
-  const path = `users/${uid}/templates`;
-  const q = query(collection(db, 'users', uid, 'templates'), where('ownerId', '==', uid));
+  const path = `users/${workspaceUid}/templates`;
+  const q = buildScopedCollectionQuery(workspaceUid, 'templates', viewerEmail, isCollaborator);
   return onSnapshot(
     q,
     (snap) => {
@@ -437,11 +692,13 @@ export function subscribeUserTemplates(
 }
 
 export function subscribeUserRules(
-  uid: string,
-  onData: (rules: AutomationRule[]) => void
+  workspaceUid: string,
+  onData: (rules: AutomationRule[]) => void,
+  viewerEmail?: string | null,
+  isCollaborator = false
 ): Unsubscribe {
-  const path = `users/${uid}/rules`;
-  const q = query(collection(db, 'users', uid, 'rules'), where('ownerId', '==', uid));
+  const path = `users/${workspaceUid}/rules`;
+  const q = buildScopedCollectionQuery(workspaceUid, 'rules', viewerEmail, isCollaborator);
   return onSnapshot(
     q,
     (snap) => {
@@ -455,11 +712,13 @@ export function subscribeUserRules(
 }
 
 export function subscribeUserLogs(
-  uid: string,
-  onData: (logs: EmailLog[]) => void
+  workspaceUid: string,
+  onData: (logs: EmailLog[]) => void,
+  viewerEmail?: string | null,
+  isCollaborator = false
 ): Unsubscribe {
-  const path = `users/${uid}/logs`;
-  const q = query(collection(db, 'users', uid, 'logs'), where('ownerId', '==', uid));
+  const path = `users/${workspaceUid}/logs`;
+  const q = buildScopedCollectionQuery(workspaceUid, 'logs', viewerEmail, isCollaborator);
   return onSnapshot(
     q,
     (snap) => {
@@ -474,16 +733,21 @@ export function subscribeUserLogs(
   );
 }
 
-export async function upsertOrderInCloud(uid: string, order: Order, existsInCloud: boolean): Promise<void> {
+export async function upsertOrderInCloud(
+  workspaceUid: string,
+  order: Order,
+  existsInCloud: boolean,
+  authorizedEmails?: string[]
+): Promise<void> {
   const safeId = sanitizeDocId(order.id);
-  const path = `users/${uid}/orders/${safeId}`;
-  const docRef = doc(db, 'users', uid, 'orders', safeId);
+  const path = `users/${workspaceUid}/orders/${safeId}`;
+  const docRef = doc(db, 'users', workspaceUid, 'orders', safeId);
   try {
     if (existsInCloud) {
-      const { payload } = buildOrderPayload(order, uid, false);
+      const { payload } = buildOrderPayload(order, workspaceUid, false, authorizedEmails);
       await updateDoc(docRef, payload);
     } else {
-      const { payload } = buildOrderPayload(order, uid, true);
+      const { payload } = buildOrderPayload(order, workspaceUid, true, authorizedEmails);
       await setDoc(docRef, payload);
     }
   } catch (err) {
@@ -491,13 +755,17 @@ export async function upsertOrderInCloud(uid: string, order: Order, existsInClou
   }
 }
 
-export async function batchCreateOrdersInCloud(uid: string, orders: Order[]): Promise<void> {
-  const path = `users/${uid}/orders`;
+export async function batchCreateOrdersInCloud(
+  workspaceUid: string,
+  orders: Order[],
+  authorizedEmails?: string[]
+): Promise<void> {
+  const path = `users/${workspaceUid}/orders`;
   try {
     const batch = writeBatch(db);
     for (const o of orders) {
-      const { safeId, payload } = buildOrderPayload(o, uid, true);
-      batch.set(doc(db, 'users', uid, 'orders', safeId), payload);
+      const { safeId, payload } = buildOrderPayload(o, workspaceUid, true, authorizedEmails);
+      batch.set(doc(db, 'users', workspaceUid, 'orders', safeId), payload);
     }
     await batch.commit();
   } catch (err) {
@@ -506,14 +774,14 @@ export async function batchCreateOrdersInCloud(uid: string, orders: Order[]): Pr
 }
 
 export async function batchSyncImportedOrdersInCloud(
-  uid: string,
+  workspaceUid: string,
   ordersToUpsert: Order[],
   existingCloudIds: Set<string>,
-  orderIdsToDelete: string[] = []
+  orderIdsToDelete: string[] = [],
+  authorizedEmails?: string[]
 ): Promise<void> {
-  const path = `users/${uid}/orders`;
+  const path = `users/${workspaceUid}/orders`;
   try {
-    const ops: Array<() => void> = [];
     const CHUNK_SIZE = 400;
 
     type BatchOp =
@@ -530,7 +798,7 @@ export async function batchSyncImportedOrdersInCloud(
     for (const o of ordersToUpsert) {
       const safeId = sanitizeDocId(o.id);
       const exists = existingCloudIds.has(safeId);
-      const { payload } = buildOrderPayload(o, uid, !exists);
+      const { payload } = buildOrderPayload(o, workspaceUid, !exists, authorizedEmails);
       if (exists) {
         queue.push({ type: 'update', safeId, payload });
       } else {
@@ -542,7 +810,7 @@ export async function batchSyncImportedOrdersInCloud(
       const chunk = queue.slice(i, i + CHUNK_SIZE);
       const batch = writeBatch(db);
       for (const op of chunk) {
-        const ref = doc(db, 'users', uid, 'orders', op.safeId);
+        const ref = doc(db, 'users', workspaceUid, 'orders', op.safeId);
         if (op.type === 'delete') {
           batch.delete(ref);
         } else if (op.type === 'update') {
@@ -553,32 +821,36 @@ export async function batchSyncImportedOrdersInCloud(
       }
       await batch.commit();
     }
-    void ops;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
-export async function deleteOrderInCloud(uid: string, orderId: string): Promise<void> {
+export async function deleteOrderInCloud(workspaceUid: string, orderId: string): Promise<void> {
   const safeId = sanitizeDocId(orderId);
-  const path = `users/${uid}/orders/${safeId}`;
+  const path = `users/${workspaceUid}/orders/${safeId}`;
   try {
-    await deleteDoc(doc(db, 'users', uid, 'orders', safeId));
+    await deleteDoc(doc(db, 'users', workspaceUid, 'orders', safeId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 
-export async function upsertTemplateInCloud(uid: string, tpl: EmailTemplate, existsInCloud: boolean): Promise<void> {
+export async function upsertTemplateInCloud(
+  workspaceUid: string,
+  tpl: EmailTemplate,
+  existsInCloud: boolean,
+  authorizedEmails?: string[]
+): Promise<void> {
   const safeId = sanitizeDocId(tpl.id);
-  const path = `users/${uid}/templates/${safeId}`;
-  const docRef = doc(db, 'users', uid, 'templates', safeId);
+  const path = `users/${workspaceUid}/templates/${safeId}`;
+  const docRef = doc(db, 'users', workspaceUid, 'templates', safeId);
   try {
     if (existsInCloud) {
-      const { payload } = buildTemplatePayload(tpl, uid, false);
+      const { payload } = buildTemplatePayload(tpl, workspaceUid, false, authorizedEmails);
       await updateDoc(docRef, payload);
     } else {
-      const { payload } = buildTemplatePayload(tpl, uid, true);
+      const { payload } = buildTemplatePayload(tpl, workspaceUid, true, authorizedEmails);
       await setDoc(docRef, payload);
     }
   } catch (err) {
@@ -586,26 +858,31 @@ export async function upsertTemplateInCloud(uid: string, tpl: EmailTemplate, exi
   }
 }
 
-export async function deleteTemplateInCloud(uid: string, tplId: string): Promise<void> {
+export async function deleteTemplateInCloud(workspaceUid: string, tplId: string): Promise<void> {
   const safeId = sanitizeDocId(tplId);
-  const path = `users/${uid}/templates/${safeId}`;
+  const path = `users/${workspaceUid}/templates/${safeId}`;
   try {
-    await deleteDoc(doc(db, 'users', uid, 'templates', safeId));
+    await deleteDoc(doc(db, 'users', workspaceUid, 'templates', safeId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 
-export async function upsertRuleInCloud(uid: string, rule: AutomationRule, existsInCloud: boolean): Promise<void> {
+export async function upsertRuleInCloud(
+  workspaceUid: string,
+  rule: AutomationRule,
+  existsInCloud: boolean,
+  authorizedEmails?: string[]
+): Promise<void> {
   const safeId = sanitizeDocId(rule.id);
-  const path = `users/${uid}/rules/${safeId}`;
-  const docRef = doc(db, 'users', uid, 'rules', safeId);
+  const path = `users/${workspaceUid}/rules/${safeId}`;
+  const docRef = doc(db, 'users', workspaceUid, 'rules', safeId);
   try {
     if (existsInCloud) {
-      const { payload } = buildRulePayload(rule, uid, false);
+      const { payload } = buildRulePayload(rule, workspaceUid, false, authorizedEmails);
       await updateDoc(docRef, payload);
     } else {
-      const { payload } = buildRulePayload(rule, uid, true);
+      const { payload } = buildRulePayload(rule, workspaceUid, true, authorizedEmails);
       await setDoc(docRef, payload);
     }
   } catch (err) {
@@ -613,29 +890,30 @@ export async function upsertRuleInCloud(uid: string, rule: AutomationRule, exist
   }
 }
 
-export async function deleteRuleInCloud(uid: string, ruleId: string): Promise<void> {
+export async function deleteRuleInCloud(workspaceUid: string, ruleId: string): Promise<void> {
   const safeId = sanitizeDocId(ruleId);
-  const path = `users/${uid}/rules/${safeId}`;
+  const path = `users/${workspaceUid}/rules/${safeId}`;
   try {
-    await deleteDoc(doc(db, 'users', uid, 'rules', safeId));
+    await deleteDoc(doc(db, 'users', workspaceUid, 'rules', safeId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 
 export async function batchUpsertRulesInCloud(
-  uid: string,
+  workspaceUid: string,
   rules: AutomationRule[],
-  existingCloudIds: Set<string>
+  existingCloudIds: Set<string>,
+  authorizedEmails?: string[]
 ): Promise<void> {
-  const path = `users/${uid}/rules`;
+  const path = `users/${workspaceUid}/rules`;
   try {
     const batch = writeBatch(db);
     for (const rule of rules) {
       const safeId = sanitizeDocId(rule.id);
       const exists = existingCloudIds.has(safeId);
-      const { payload } = buildRulePayload(rule, uid, !exists);
-      const ref = doc(db, 'users', uid, 'rules', safeId);
+      const { payload } = buildRulePayload(rule, workspaceUid, !exists, authorizedEmails);
+      const ref = doc(db, 'users', workspaceUid, 'rules', safeId);
       if (exists) {
         batch.update(ref, payload);
       } else {
@@ -648,22 +926,26 @@ export async function batchUpsertRulesInCloud(
   }
 }
 
-export async function addLogInCloud(uid: string, log: EmailLog): Promise<void> {
-  const { safeId, payload } = buildLogPayload(log, uid);
-  const path = `users/${uid}/logs/${safeId}`;
+export async function addLogInCloud(
+  workspaceUid: string,
+  log: EmailLog,
+  authorizedEmails?: string[]
+): Promise<void> {
+  const { safeId, payload } = buildLogPayload(log, workspaceUid, authorizedEmails);
+  const path = `users/${workspaceUid}/logs/${safeId}`;
   try {
-    await setDoc(doc(db, 'users', uid, 'logs', safeId), payload);
+    await setDoc(doc(db, 'users', workspaceUid, 'logs', safeId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
 }
 
-export async function clearLogsInCloud(uid: string, logIds: string[]): Promise<void> {
-  const path = `users/${uid}/logs`;
+export async function clearLogsInCloud(workspaceUid: string, logIds: string[]): Promise<void> {
+  const path = `users/${workspaceUid}/logs`;
   try {
     const batch = writeBatch(db);
     for (const id of logIds) {
-      batch.delete(doc(db, 'users', uid, 'logs', sanitizeDocId(id)));
+      batch.delete(doc(db, 'users', workspaceUid, 'logs', sanitizeDocId(id)));
     }
     await batch.commit();
   } catch (err) {
@@ -676,11 +958,14 @@ export async function clearLogsInCloud(uid: string, logIds: string[]): Promise<v
 // ==========================================
 export function buildPlaceholderPayload(
   ph: PlaceholderDefinition,
-  uid: string,
-  isCreate: boolean
+  workspaceUid: string,
+  isCreate: boolean,
+  authorizedEmails?: string[]
 ) {
   const safeId = sanitizeDocId(ph.id);
+  const cleanAuth = normalizeAuthorizedEmails(authorizedEmails);
   const base: Record<string, unknown> = {
+    ...(cleanAuth.length > 0 ? { authorizedEmails: cleanAuth } : {}),
     tag: clampStr(ph.tag || '{{custom}}', 120, '{{custom}}'),
     label: clampStr(ph.label || 'Segnaposto', 200, 'Segnaposto'),
     example: clampStr(ph.example || '', 300),
@@ -691,18 +976,20 @@ export function buildPlaceholderPayload(
   };
   if (isCreate) {
     base.id = safeId;
-    base.ownerId = uid;
+    base.ownerId = workspaceUid;
     base.createdAt = serverTimestamp();
   }
   return { safeId, payload: base };
 }
 
 export function subscribeUserPlaceholders(
-  uid: string,
-  onData: (placeholders: PlaceholderDefinition[]) => void
+  workspaceUid: string,
+  onData: (placeholders: PlaceholderDefinition[]) => void,
+  viewerEmail?: string | null,
+  isCollaborator = false
 ): Unsubscribe {
-  const path = `users/${uid}/placeholders`;
-  const q = query(collection(db, 'users', uid, 'placeholders'), where('ownerId', '==', uid));
+  const path = `users/${workspaceUid}/placeholders`;
+  const q = buildScopedCollectionQuery(workspaceUid, 'placeholders', viewerEmail, isCollaborator);
   return onSnapshot(
     q,
     (snap) => {
@@ -716,24 +1003,25 @@ export function subscribeUserPlaceholders(
 }
 
 export async function replaceAllPlaceholdersInCloud(
-  uid: string,
+  workspaceUid: string,
   nextPlaceholders: PlaceholderDefinition[],
-  existingCloudIds: Set<string>
+  existingCloudIds: Set<string>,
+  authorizedEmails?: string[]
 ): Promise<void> {
-  const path = `users/${uid}/placeholders`;
+  const path = `users/${workspaceUid}/placeholders`;
   try {
     const batch = writeBatch(db);
     const nextSafeIds = new Set(nextPlaceholders.map((p) => sanitizeDocId(p.id)));
     for (const oldId of existingCloudIds) {
       if (!nextSafeIds.has(oldId)) {
-        batch.delete(doc(db, 'users', uid, 'placeholders', oldId));
+        batch.delete(doc(db, 'users', workspaceUid, 'placeholders', oldId));
       }
     }
     for (const p of nextPlaceholders) {
       const safeId = sanitizeDocId(p.id);
       const exists = existingCloudIds.has(safeId);
-      const { payload } = buildPlaceholderPayload(p, uid, !exists);
-      const ref = doc(db, 'users', uid, 'placeholders', safeId);
+      const { payload } = buildPlaceholderPayload(p, workspaceUid, !exists, authorizedEmails);
+      const ref = doc(db, 'users', workspaceUid, 'placeholders', safeId);
       if (exists) {
         batch.update(ref, payload);
       } else {
@@ -751,11 +1039,14 @@ export async function replaceAllPlaceholdersInCloud(
 // ==========================================
 export function buildDriveTargetPayload(
   target: DriveSyncTarget,
-  uid: string,
-  isCreate: boolean
+  workspaceUid: string,
+  isCreate: boolean,
+  authorizedEmails?: string[]
 ) {
   const safeId = sanitizeDocId(target.id);
+  const cleanAuth = normalizeAuthorizedEmails(authorizedEmails);
   const base: Record<string, unknown> = {
+    ...(cleanAuth.length > 0 ? { authorizedEmails: cleanAuth } : {}),
     email: clampStr(target.email, 200),
     displayName: clampStr(target.displayName || '', 150),
     fileId: clampStr(target.fileId || '', 200),
@@ -768,18 +1059,20 @@ export function buildDriveTargetPayload(
   };
   if (isCreate) {
     base.id = safeId;
-    base.ownerId = uid;
+    base.ownerId = workspaceUid;
     base.createdAt = serverTimestamp();
   }
   return { safeId, payload: base };
 }
 
 export function subscribeUserDriveTargets(
-  uid: string,
-  onData: (targets: DriveSyncTarget[]) => void
+  workspaceUid: string,
+  onData: (targets: DriveSyncTarget[]) => void,
+  viewerEmail?: string | null,
+  isCollaborator = false
 ): Unsubscribe {
-  const path = `users/${uid}/driveTargets`;
-  const q = query(collection(db, 'users', uid, 'driveTargets'), where('ownerId', '==', uid));
+  const path = `users/${workspaceUid}/driveTargets`;
+  const q = buildScopedCollectionQuery(workspaceUid, 'driveTargets', viewerEmail, isCollaborator);
   return onSnapshot(
     q,
     (snap) => {
@@ -793,19 +1086,20 @@ export function subscribeUserDriveTargets(
 }
 
 export async function upsertDriveTargetInCloud(
-  uid: string,
+  workspaceUid: string,
   target: DriveSyncTarget,
-  existsInCloud: boolean
+  existsInCloud: boolean,
+  authorizedEmails?: string[]
 ): Promise<void> {
   const safeId = sanitizeDocId(target.id);
-  const path = `users/${uid}/driveTargets/${safeId}`;
-  const ref = doc(db, 'users', uid, 'driveTargets', safeId);
+  const path = `users/${workspaceUid}/driveTargets/${safeId}`;
+  const ref = doc(db, 'users', workspaceUid, 'driveTargets', safeId);
   try {
     if (existsInCloud) {
-      const { payload } = buildDriveTargetPayload(target, uid, false);
+      const { payload } = buildDriveTargetPayload(target, workspaceUid, false, authorizedEmails);
       await updateDoc(ref, payload);
     } else {
-      const { payload } = buildDriveTargetPayload(target, uid, true);
+      const { payload } = buildDriveTargetPayload(target, workspaceUid, true, authorizedEmails);
       await setDoc(ref, payload);
     }
   } catch (err) {
@@ -813,11 +1107,11 @@ export async function upsertDriveTargetInCloud(
   }
 }
 
-export async function deleteDriveTargetInCloud(uid: string, targetId: string): Promise<void> {
+export async function deleteDriveTargetInCloud(workspaceUid: string, targetId: string): Promise<void> {
   const safeId = sanitizeDocId(targetId);
-  const path = `users/${uid}/driveTargets/${safeId}`;
+  const path = `users/${workspaceUid}/driveTargets/${safeId}`;
   try {
-    await deleteDoc(doc(db, 'users', uid, 'driveTargets', safeId));
+    await deleteDoc(doc(db, 'users', workspaceUid, 'driveTargets', safeId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -827,20 +1121,25 @@ export async function deleteDriveTargetInCloud(uid: string, targetId: string): P
 // SECURITY CONFIG & GLOBAL LOCK SYNC
 // ==========================================
 export function subscribeUserSecurityConfig(
-  uid: string,
+  workspaceUid: string,
   onData: (cfg: SecurityConfig | null) => void
 ): Unsubscribe {
-  const path = `users/${uid}/security/main`;
+  const path = `users/${workspaceUid}/security/main`;
   return onSnapshot(
-    doc(db, 'users', uid, 'security', 'main'),
+    doc(db, 'users', workspaceUid, 'security', 'main'),
     (snap) => {
       if (!snap.exists()) {
         onData(null);
         return;
       }
       const d = snap.data() as Record<string, unknown>;
+      const rawAdmin = ((d.adminEmail as string) || '').trim();
+      const adminEmail =
+        !rawAdmin || rawAdmin.toLowerCase() === 'pires82@libero.it'
+          ? MASTER_ADMIN_EMAIL
+          : rawAdmin;
       onData({
-        adminEmail: (d.adminEmail as string) || 'pires82@libero.it',
+        adminEmail,
         accessPasswordEnabled: Boolean(d.accessPasswordEnabled),
         accessPasswordHash: (d.accessPasswordHash as string) || undefined,
         passepartoutHash: (d.passepartoutHash as string) || undefined,
@@ -857,21 +1156,24 @@ export function subscribeUserSecurityConfig(
 }
 
 export async function saveSecurityConfigInCloud(
-  uid: string,
+  workspaceUid: string,
   cfg: SecurityConfig,
-  existsInCloud: boolean
+  existsInCloud: boolean,
+  authorizedEmails?: string[]
 ): Promise<void> {
-  const path = `users/${uid}/security/main`;
-  const ref = doc(db, 'users', uid, 'security', 'main');
+  const path = `users/${workspaceUid}/security/main`;
+  const ref = doc(db, 'users', workspaceUid, 'security', 'main');
+  const cleanAuth = normalizeAuthorizedEmails(authorizedEmails);
   const payload: Record<string, unknown> = {
-    adminEmail: clampStr(cfg.adminEmail || 'pires82@libero.it', 200),
+    ...(cleanAuth.length > 0 ? { authorizedEmails: cleanAuth } : {}),
+    adminEmail: clampStr(cfg.adminEmail || MASTER_ADMIN_EMAIL, 200),
     accessPasswordEnabled: Boolean(cfg.accessPasswordEnabled),
     accessPasswordHash: clampStr(cfg.accessPasswordHash || '', 128),
     passepartoutHash: clampStr(cfg.passepartoutHash || '', 128),
     isLocked: Boolean(cfg.isLocked),
     lockReason: clampStr(cfg.lockReason || '', 300),
     lockedAt: clampStr(cfg.lockedAt || '', 60),
-    updatedBy: clampStr(cfg.updatedBy || 'pires82@libero.it', 200),
+    updatedBy: clampStr(cfg.updatedBy || MASTER_ADMIN_EMAIL, 200),
     updatedAt: serverTimestamp(),
   };
   try {
@@ -881,7 +1183,7 @@ export async function saveSecurityConfigInCloud(
       await setDoc(ref, {
         ...payload,
         id: 'main',
-        ownerId: uid,
+        ownerId: workspaceUid,
         createdAt: serverTimestamp(),
       });
     }
@@ -928,7 +1230,7 @@ export async function saveGlobalLockInCloud(
       isLocked: Boolean(isLocked),
       lockReason: clampStr(lockReason || '', 300),
       lockedAt: clampStr(lockedAt || '', 60),
-      updatedBy: 'pires82@libero.it',
+      updatedBy: MASTER_ADMIN_EMAIL,
       updatedAt: serverTimestamp(),
     };
     if (snap.exists()) {

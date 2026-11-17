@@ -11,6 +11,7 @@ import {
   Shield,
   BookOpen,
   Search,
+  Sparkles,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -37,6 +38,8 @@ interface NavbarProps {
   onOpenSecurityModal?: () => void;
   isPasswordProtected?: boolean;
   onOpenCommandPalette?: () => void;
+  onOpenSetupWizard?: () => void;
+  isSharedCollaborator?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -53,6 +56,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenSecurityModal,
   isPasswordProtected = false,
   onOpenCommandPalette,
+  onOpenSetupWizard,
+  isSharedCollaborator = false,
 }) => {
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-2xs">
@@ -103,6 +108,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <span className="hidden sm:inline font-semibold max-w-[160px] truncate" title={cloudUserEmail}>
                   {cloudUserEmail}
                 </span>
+                {isSharedCollaborator && (
+                  <span
+                    className="hidden md:inline px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-bold"
+                    title="Connesso all'archivio condiviso con l'account personale"
+                  >
+                    Condiviso
+                  </span>
+                )}
                 <span className="sm:hidden font-semibold">Cloud</span>
                 <button
                   type="button"
@@ -156,7 +169,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 type="button"
                 onClick={onOpenSecurityModal}
-                title="Sicurezza, Password Accesso & Blocco Amministratore (pires82@libero.it)"
+                title="Sicurezza, Password Accesso & Blocco Amministratore (birredda@gmail.com)"
                 className={`flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg border transition whitespace-nowrap shrink-0 cursor-pointer ${
                   isPasswordProtected
                     ? 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
@@ -165,6 +178,18 @@ export const Navbar: React.FC<NavbarProps> = ({
               >
                 <Shield className={`w-3.5 h-3.5 ${isPasswordProtected ? 'text-amber-600' : 'text-slate-500'}`} />
                 <span className="hidden sm:inline">Sicurezza</span>
+              </button>
+            )}
+
+            {onOpenSetupWizard && (
+              <button
+                type="button"
+                onClick={onOpenSetupWizard}
+                title="Procedura guidata di configurazione iniziale"
+                className="flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                <span className="hidden sm:inline">Configura</span>
               </button>
             )}
 

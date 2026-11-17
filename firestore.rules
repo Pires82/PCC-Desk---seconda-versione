@@ -32,7 +32,40 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerified() && request.auth.token.email == 'pires82@libero.it';
+      return isVerified() && request.auth.token.email == 'birredda@gmail.com';
+    }
+
+    // Master Gate for shared workspace membership (owner OR verified email in parent authorizedEmails)
+    function isWorkspaceMember(userId) {
+      return isOwner(userId) || (
+        isVerified()
+        && exists(/databases/$(database)/documents/users/$(userId))
+        && 'authorizedEmails' in get(/databases/$(database)/documents/users/$(userId)).data
+        && get(/databases/$(database)/documents/users/$(userId)).data.authorizedEmails is list
+        && request.auth.token.email in get(/databases/$(database)/documents/users/$(userId)).data.authorizedEmails
+      );
+    }
+
+    // List-query helper (zero get()/exists() calls — evaluates resource.data directly per Pillar 8)
+    function isAuthorizedResource() {
+      return isVerified() && (
+        resource.data.ownerId == request.auth.uid ||
+        (
+          'authorizedEmails' in resource.data
+          && resource.data.authorizedEmails is list
+          && request.auth.token.email in resource.data.authorizedEmails
+        )
+      );
+    }
+
+    function isValidAuthorizedEmails(data) {
+      return !('authorizedEmails' in data) || (
+        data.authorizedEmails is list
+        && data.authorizedEmails.size() >= 1
+        && data.authorizedEmails.size() <= 5
+        && data.authorizedEmails[0] is string
+        && data.authorizedEmails[0].size() <= 200
+      );
     }
 
     function isOptString(data, field, maxLen) {
@@ -50,10 +83,24 @@ service cloud.firestore {
     // 3. Entity Validation Blueprints
     function isValidUserWorkspace(data) {
       return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'sharedWorkEmail', 'authorizedEmails', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == request.auth.uid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && isOptString(data, 'displayName', 150)
+        && isOptString(data, 'sharedWorkEmail', 200)
+        && isValidAuthorizedEmails(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceAccess(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'workspaceId', 'ownerEmail', 'collaboratorEmail', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'workspaceId', 'ownerEmail', 'collaboratorEmail', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.workspaceId is string && data.workspaceId == request.auth.uid && data.workspaceId.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 200
+        && data.collaboratorEmail is string && data.collaboratorEmail.size() >= 3 && data.collaboratorEmail.size() <= 200
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -64,7 +111,7 @@ service cloud.firestore {
           'finito', 'stato', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'nomeComune', 'anniAllineare', 'anniScadenze',
+          'id', 'ownerId', 'authorizedEmails', 'nomeComune', 'anniAllineare', 'anniScadenze',
           'annoCompetenza', 'trimestre', 'servizioScadenze', 'altriServizi',
           'costiServizi', 'credenziali', 'referenti', 'emails', 'telefoni',
           'materiale', 'dataOraInizioLavorazione', 'dataOraAttivazione',
@@ -76,7 +123,8 @@ service cloud.firestore {
           'storicoModifiche', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
-        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidAuthorizedEmails(data)
         && data.nomeComune is string && data.nomeComune.size() >= 1 && data.nomeComune.size() <= 200
         && isOptString(data, 'anniAllineare', 100)
         && isOptString(data, 'anniScadenze', 100)
@@ -123,9 +171,10 @@ service cloud.firestore {
 
     function isValidTemplate(data) {
       return data.keys().hasAll(['id', 'ownerId', 'nome', 'oggetto', 'corpo', 'categoria', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'nome', 'descrizione', 'oggetto', 'corpo', 'corpoHtml', 'categoria', 'dataModifica', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'authorizedEmails', 'nome', 'descrizione', 'oggetto', 'corpo', 'corpoHtml', 'categoria', 'dataModifica', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
-        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidAuthorizedEmails(data)
         && data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 200
         && isOptString(data, 'descrizione', 500)
         && data.oggetto is string && data.oggetto.size() >= 1 && data.oggetto.size() <= 300
@@ -140,7 +189,7 @@ service cloud.firestore {
     function isValidRule(data) {
       return data.keys().hasAll(['id', 'ownerId', 'nome', 'templateId', 'tipoTrigger', 'attiva', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'nome', 'descrizione', 'templateId', 'tipoTrigger',
+          'id', 'ownerId', 'authorizedEmails', 'nome', 'descrizione', 'templateId', 'tipoTrigger',
           'attiva', 'annoCompetenza', 'trimestre', 'soloPeriodoAttivo',
           'dataOraProgrammata', 'giorniOffset', 'oraRicorrente',
           'giornoSettimana', 'soloMaterialeNonInviato', 'condizioneMateriale', 'filtroStato',
@@ -148,7 +197,8 @@ service cloud.firestore {
           'ultimoControllo', 'totaleInvii', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
-        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidAuthorizedEmails(data)
         && data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 200
         && isOptString(data, 'descrizione', 500)
         && data.templateId is string && data.templateId.size() <= 128
@@ -177,11 +227,12 @@ service cloud.firestore {
     function isValidLog(data) {
       return data.keys().hasAll(['id', 'ownerId', 'dataInvio', 'comune', 'email', 'oggetto', 'canale', 'stato', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'dataInvio', 'comune', 'email', 'oggetto',
+          'id', 'ownerId', 'authorizedEmails', 'dataInvio', 'comune', 'email', 'oggetto',
           'templateNome', 'regolaNome', 'canale', 'stato', 'note', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
-        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidAuthorizedEmails(data)
         && data.dataInvio is string && data.dataInvio.size() <= 60
         && data.comune is string && data.comune.size() <= 200
         && data.email is string && data.email.size() <= 500
@@ -197,9 +248,10 @@ service cloud.firestore {
 
     function isValidPlaceholder(data) {
       return data.keys().hasAll(['id', 'ownerId', 'tag', 'label', 'group', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'tag', 'label', 'example', 'group', 'sourceField', 'customValue', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'authorizedEmails', 'tag', 'label', 'example', 'group', 'sourceField', 'customValue', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
-        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidAuthorizedEmails(data)
         && data.tag is string && data.tag.size() >= 1 && data.tag.size() <= 120
         && data.label is string && data.label.size() >= 1 && data.label.size() <= 200
         && isOptString(data, 'example', 300)
@@ -212,9 +264,10 @@ service cloud.firestore {
 
     function isValidDriveTarget(data) {
       return data.keys().hasAll(['id', 'ownerId', 'email', 'fileName', 'autoSync', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'email', 'displayName', 'fileId', 'fileName', 'autoSync', 'lastSyncedAt', 'lastStatus', 'lastError', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'authorizedEmails', 'email', 'displayName', 'fileId', 'fileName', 'autoSync', 'lastSyncedAt', 'lastStatus', 'lastError', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
-        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidAuthorizedEmails(data)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && isOptString(data, 'displayName', 150)
         && isOptString(data, 'fileId', 200)
@@ -229,9 +282,10 @@ service cloud.firestore {
 
     function isValidSecurityConfig(data) {
       return data.keys().hasAll(['id', 'ownerId', 'adminEmail', 'accessPasswordEnabled', 'isLocked', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'adminEmail', 'accessPasswordEnabled', 'accessPasswordHash', 'passepartoutHash', 'isLocked', 'lockReason', 'lockedAt', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'authorizedEmails', 'adminEmail', 'accessPasswordEnabled', 'accessPasswordHash', 'passepartoutHash', 'isLocked', 'lockReason', 'lockedAt', 'updatedBy', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
-        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidAuthorizedEmails(data)
         && data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 200
         && data.accessPasswordEnabled is bool
         && isOptString(data, 'accessPasswordHash', 128)
@@ -256,8 +310,44 @@ service cloud.firestore {
     }
 
     // 4. Match Blocks
+    match /workspaceAccess/{accessId} {
+      allow get: if isVerified() && isValidId(accessId) && (
+        existing().ownerId == request.auth.uid ||
+        request.auth.token.email == existing().collaboratorEmail
+      );
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(accessId)
+        && isValidWorkspaceAccess(incoming())
+        && exists(/databases/$(database)/documents/users/$(incoming().workspaceId))
+        && incoming().id == accessId
+        && incoming().ownerId == request.auth.uid
+        && incoming().workspaceId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(accessId)
+        && isValidWorkspaceAccess(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['collaboratorEmail', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(accessId) && existing().ownerId == request.auth.uid;
+    }
+
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
+      allow get: if isValidId(userId) && (
+        isOwner(userId) || (
+          isVerified()
+          && resource != null
+          && 'authorizedEmails' in existing()
+          && existing().authorizedEmails is list
+          && request.auth.token.email in existing().authorizedEmails
+        )
+      );
       allow list: if false;
       allow create: if isOwner(userId)
         && isValidId(userId)
@@ -272,43 +362,45 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'sharedWorkEmail', 'authorizedEmails', 'updatedAt']);
       allow delete: if false;
 
       match /orders/{orderId} {
-        allow get: if isOwner(userId) && isValidId(orderId) && existing().ownerId == request.auth.uid;
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isOwner(userId)
+        allow get: if isWorkspaceMember(userId) && isValidId(orderId) && existing().ownerId == userId;
+        allow list: if isAuthorizedResource();
+        allow create: if isWorkspaceMember(userId)
           && isValidId(orderId)
           && exists(/databases/$(database)/documents/users/$(userId))
           && isValidOrder(incoming())
           && incoming().id == orderId
-          && incoming().ownerId == request.auth.uid
+          && incoming().ownerId == userId
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
-        allow update: if isOwner(userId)
+        allow update: if isWorkspaceMember(userId)
           && isValidId(orderId)
           && isValidOrder(incoming())
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == userId
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
+            // Action: Owner sharing authorization sync
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['authorizedEmails', 'updatedAt'])) ||
             // Action: Status, Material, Scadenze, Dates & Billing updates
             incoming().diff(existing()).affectedKeys().hasOnly([
               'stato', 'rigaStato', 'rigaCompletata', 'rigaAnnullata', 'rigaInAttesaOrdine',
               'finito', 'fattoStepPrecedente', 'servizioScadenze', 'materiale',
               'dataOraInizioLavorazione', 'dataOraAttivazione', 'dataOraReport', 'dataFattura',
               'haArretrati', 'arretratiFatturati', 'anniArretrati', 'ultimoInvio',
-              'ultimoSollecitoAt', 'stepSequenzaCompletato', 'storicoModifiche', 'updatedAt'
+              'ultimoSollecitoAt', 'stepSequenzaCompletato', 'storicoModifiche', 'authorizedEmails', 'updatedAt'
             ]) ||
             // Action: Entity, Credentials, Spot Services, Referents, Contacts, Gestionale & Notes updates
             incoming().diff(existing()).affectedKeys().hasOnly([
               'nomeComune', 'anniAllineare', 'anniScadenze', 'annoCompetenza', 'trimestre',
               'altriServizi', 'costiServizi', 'credenziali', 'referenti', 'emails', 'telefoni',
               'gestionale', 'note', 'meseAcquisto', 'dataScadenzaMateriale', 'servizioScadenze',
-              'dataOraInizioLavorazione', 'storicoModifiche', 'updatedAt'
+              'dataOraInizioLavorazione', 'storicoModifiche', 'authorizedEmails', 'updatedAt'
             ]) ||
             // Action: Full Order Modal Save
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -320,156 +412,176 @@ service cloud.firestore {
               'rigaStato', 'rigaCompletata', 'rigaAnnullata', 'rigaInAttesaOrdine',
               'dataScadenzaMateriale', 'dataInserimento', 'meseAcquisto', 'stato',
               'ultimoInvio', 'ultimoSollecitoAt', 'stepSequenzaCompletato',
-              'storicoModifiche', 'updatedAt'
+              'storicoModifiche', 'authorizedEmails', 'updatedAt'
             ])
           );
-        allow delete: if isOwner(userId) && isValidId(orderId) && existing().ownerId == request.auth.uid;
+        allow delete: if isWorkspaceMember(userId) && isValidId(orderId) && existing().ownerId == userId;
       }
 
       match /templates/{templateId} {
-        allow get: if isOwner(userId) && isValidId(templateId) && existing().ownerId == request.auth.uid;
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isOwner(userId)
+        allow get: if isWorkspaceMember(userId) && isValidId(templateId) && existing().ownerId == userId;
+        allow list: if isAuthorizedResource();
+        allow create: if isWorkspaceMember(userId)
           && isValidId(templateId)
           && exists(/databases/$(database)/documents/users/$(userId))
           && isValidTemplate(incoming())
           && incoming().id == templateId
-          && incoming().ownerId == request.auth.uid
+          && incoming().ownerId == userId
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
-        allow update: if isOwner(userId)
+        allow update: if isWorkspaceMember(userId)
           && isValidId(templateId)
           && isValidTemplate(incoming())
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == userId
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'nome', 'descrizione', 'oggetto', 'corpo', 'corpoHtml', 'categoria', 'dataModifica', 'updatedAt'
-          ]);
-        allow delete: if isOwner(userId) && isValidId(templateId) && existing().ownerId == request.auth.uid;
+          && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['authorizedEmails', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'nome', 'descrizione', 'oggetto', 'corpo', 'corpoHtml', 'categoria', 'dataModifica', 'authorizedEmails', 'updatedAt'
+            ])
+          );
+        allow delete: if isWorkspaceMember(userId) && isValidId(templateId) && existing().ownerId == userId;
       }
 
       match /rules/{ruleId} {
-        allow get: if isOwner(userId) && isValidId(ruleId) && existing().ownerId == request.auth.uid;
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isOwner(userId)
+        allow get: if isWorkspaceMember(userId) && isValidId(ruleId) && existing().ownerId == userId;
+        allow list: if isAuthorizedResource();
+        allow create: if isWorkspaceMember(userId)
           && isValidId(ruleId)
           && exists(/databases/$(database)/documents/users/$(userId))
           && isValidRule(incoming())
           && incoming().id == ruleId
-          && incoming().ownerId == request.auth.uid
+          && incoming().ownerId == userId
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
-        allow update: if isOwner(userId)
+        allow update: if isWorkspaceMember(userId)
           && isValidId(ruleId)
           && isValidRule(incoming())
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == userId
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'nome', 'descrizione', 'templateId', 'tipoTrigger', 'attiva',
-            'annoCompetenza', 'trimestre', 'soloPeriodoAttivo',
-            'dataOraProgrammata', 'giorniOffset', 'oraRicorrente', 'giornoSettimana',
-            'soloMaterialeNonInviato', 'condizioneMateriale', 'filtroStato', 'comuniSpecifici',
-            'sequenzaId', 'sequenzaStep', 'modalitaInvioM365',
-            'ultimoControllo', 'totaleInvii', 'updatedAt'
-          ]);
-        allow delete: if isOwner(userId) && isValidId(ruleId) && existing().ownerId == request.auth.uid;
+          && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['authorizedEmails', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'nome', 'descrizione', 'templateId', 'tipoTrigger', 'attiva',
+              'annoCompetenza', 'trimestre', 'soloPeriodoAttivo',
+              'dataOraProgrammata', 'giorniOffset', 'oraRicorrente', 'giornoSettimana',
+              'soloMaterialeNonInviato', 'condizioneMateriale', 'filtroStato', 'comuniSpecifici',
+              'sequenzaId', 'sequenzaStep', 'modalitaInvioM365',
+              'ultimoControllo', 'totaleInvii', 'authorizedEmails', 'updatedAt'
+            ])
+          );
+        allow delete: if isWorkspaceMember(userId) && isValidId(ruleId) && existing().ownerId == userId;
       }
 
       match /logs/{logId} {
-        allow get: if isOwner(userId) && isValidId(logId) && existing().ownerId == request.auth.uid;
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isOwner(userId)
+        allow get: if isWorkspaceMember(userId) && isValidId(logId) && existing().ownerId == userId;
+        allow list: if isAuthorizedResource();
+        allow create: if isWorkspaceMember(userId)
           && isValidId(logId)
           && exists(/databases/$(database)/documents/users/$(userId))
           && isValidLog(incoming())
           && incoming().id == logId
-          && incoming().ownerId == request.auth.uid
+          && incoming().ownerId == userId
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
-        allow update: if false;
-        allow delete: if isOwner(userId) && isValidId(logId) && existing().ownerId == request.auth.uid;
+        allow update: if isOwner(userId)
+          && isValidId(logId)
+          && isValidLog(incoming())
+          && existing().ownerId == userId
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['authorizedEmails', 'updatedAt']);
+        allow delete: if isWorkspaceMember(userId) && isValidId(logId) && existing().ownerId == userId;
       }
 
       match /placeholders/{placeholderId} {
-        allow get: if isOwner(userId) && isValidId(placeholderId) && existing().ownerId == request.auth.uid;
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isOwner(userId)
+        allow get: if isWorkspaceMember(userId) && isValidId(placeholderId) && existing().ownerId == userId;
+        allow list: if isAuthorizedResource();
+        allow create: if isWorkspaceMember(userId)
           && isValidId(placeholderId)
           && exists(/databases/$(database)/documents/users/$(userId))
           && isValidPlaceholder(incoming())
           && incoming().id == placeholderId
-          && incoming().ownerId == request.auth.uid
+          && incoming().ownerId == userId
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
-        allow update: if isOwner(userId)
+        allow update: if isWorkspaceMember(userId)
           && isValidId(placeholderId)
           && isValidPlaceholder(incoming())
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == userId
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'tag', 'label', 'example', 'group', 'sourceField', 'customValue', 'updatedAt'
-          ]);
-        allow delete: if isOwner(userId) && isValidId(placeholderId) && existing().ownerId == request.auth.uid;
+          && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['authorizedEmails', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'tag', 'label', 'example', 'group', 'sourceField', 'customValue', 'authorizedEmails', 'updatedAt'
+            ])
+          );
+        allow delete: if isWorkspaceMember(userId) && isValidId(placeholderId) && existing().ownerId == userId;
       }
 
       match /driveTargets/{targetId} {
-        allow get: if isOwner(userId) && isValidId(targetId) && existing().ownerId == request.auth.uid;
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isOwner(userId)
+        allow get: if isWorkspaceMember(userId) && isValidId(targetId) && existing().ownerId == userId;
+        allow list: if isAuthorizedResource();
+        allow create: if isWorkspaceMember(userId)
           && isValidId(targetId)
           && exists(/databases/$(database)/documents/users/$(userId))
           && isValidDriveTarget(incoming())
           && incoming().id == targetId
-          && incoming().ownerId == request.auth.uid
+          && incoming().ownerId == userId
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
-        allow update: if isOwner(userId)
+        allow update: if isWorkspaceMember(userId)
           && isValidId(targetId)
           && isValidDriveTarget(incoming())
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == userId
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'email', 'displayName', 'fileId', 'fileName', 'autoSync', 'lastSyncedAt', 'lastStatus', 'lastError', 'updatedAt'
-          ]);
-        allow delete: if isOwner(userId) && isValidId(targetId) && existing().ownerId == request.auth.uid;
+          && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['authorizedEmails', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'displayName', 'fileId', 'fileName', 'autoSync', 'lastSyncedAt', 'lastStatus', 'lastError', 'authorizedEmails', 'updatedAt'
+            ])
+          );
+        allow delete: if isWorkspaceMember(userId) && isValidId(targetId) && existing().ownerId == userId;
       }
 
       match /security/{configId} {
-        allow get: if isOwner(userId) && isValidId(configId) && existing().ownerId == request.auth.uid;
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isWorkspaceMember(userId) && isValidId(configId) && existing().ownerId == userId;
+        allow list: if isAuthorizedResource();
         allow create: if isOwner(userId)
           && isValidId(configId)
           && exists(/databases/$(database)/documents/users/$(userId))
           && isValidSecurityConfig(incoming())
           && incoming().id == configId
-          && incoming().ownerId == request.auth.uid
+          && incoming().ownerId == userId
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isOwner(userId)
           && isValidId(configId)
           && isValidSecurityConfig(incoming())
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == userId
           && incoming().ownerId == existing().ownerId
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'adminEmail', 'accessPasswordEnabled', 'accessPasswordHash', 'passepartoutHash',
-            'isLocked', 'lockReason', 'lockedAt', 'updatedBy', 'updatedAt'
+            'isLocked', 'lockReason', 'lockedAt', 'updatedBy', 'authorizedEmails', 'updatedAt'
           ]);
-        allow delete: if isOwner(userId) && isValidId(configId) && existing().ownerId == request.auth.uid;
+        allow delete: if isOwner(userId) && isValidId(configId) && existing().ownerId == userId;
       }
     }
 

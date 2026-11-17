@@ -1,6 +1,6 @@
 import { SecurityConfig } from '../types';
 
-export const MASTER_ADMIN_EMAIL = 'pires82@libero.it';
+export const MASTER_ADMIN_EMAIL = 'birredda@gmail.com';
 
 /**
  * Computes SHA-256 hex digest using Web Crypto API so passwords and passepartout
@@ -44,7 +44,8 @@ export async function verifyAdminPassepartout(
   config: SecurityConfig
 ): Promise<boolean> {
   const normEmail = emailInput.trim().toLowerCase();
-  const expectedEmail = (config.adminEmail || MASTER_ADMIN_EMAIL).trim().toLowerCase();
+  const rawAdmin = (config.adminEmail || MASTER_ADMIN_EMAIL).trim().toLowerCase();
+  const expectedEmail = rawAdmin === 'pires82@libero.it' ? MASTER_ADMIN_EMAIL.toLowerCase() : rawAdmin;
   if (normEmail !== expectedEmail) return false;
   if (!config.passepartoutHash) return false;
   const hash = await sha256Hex(passepartoutInput);

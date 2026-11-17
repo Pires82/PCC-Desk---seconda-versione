@@ -9,7 +9,8 @@ import {
   getDriveAccessTokenFromMemory,
 } from './firebase';
 import {
-  ensureUserWorkspace,
+  resolveWorkspaceContext,
+  syncSharedWorkEmailInCloud,
   migrateLocalDataToCloudIfNeeded,
   subscribeUserOrders,
   subscribeUserTemplates,
@@ -62,6 +63,10 @@ import {
   saveSecurityConfig,
   loadOutlookSenderEmail,
   saveOutlookSenderEmail,
+  loadSetupCompleted,
+  saveSetupCompleted,
+  loadSharedWorkEmail,
+  saveSharedWorkEmail,
 } from './utils/storage';
 import {
   Order,
@@ -73,6 +78,7 @@ import {
   PlaceholderDefinition,
   DriveSyncTarget,
   SecurityConfig,
+  WorkspaceContext,
 } from './types';
 import {
   cleanComuneName,
@@ -96,6 +102,7 @@ import { AdminSecurityModal } from './components/AdminSecurityModal';
 import { DriveSyncModal } from './components/DriveSyncModal';
 import { GuideTab } from './components/GuideTab';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { SetupWizardModal, InitialDataChoice } from './components/SetupWizardModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { trackOrderChanges, formatNowIT } from './utils/diaryTracker';
 
@@ -144,7 +151,14 @@ export default function App() {
 
   // Firebase Cloud Real-Time Sync states
   const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [workspaceContext, setWorkspaceContext] = useState<WorkspaceContext | null>(null);
+  const [sharedWorkEmail, setSharedWorkEmail] = useState<string>(() => loadSharedWorkEmail());
   const [cloudStatus, setCloudStatus] = useState<'local' | 'connecting' | 'synced' | 'error'>('local');
+  const activeWorkspaceUid = workspaceContext?.workspaceUid || cloudUser?.uid || '';
+  const activeAuthorizedEmails = useMemo(
+    () => workspaceContext?.authorizedEmails || [],
+    [workspaceContext]
+  );
   const cloudOrderIdsRef = useRef<Set<string>>(new Set());
   const cloudTemplateIdsRef = useRef<Set<string>>(new Set());
   const cloudRuleIdsRef = useRef<Set<string>>(new Set());
@@ -167,6 +181,8 @@ export default function App() {
   const [isAdminSecurityModalOpen, setIsAdminSecurityModalOpen] = useState(false);
   const [isDriveSyncModalOpen, setIsDriveSyncModalOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [isSetupWizardOpen, setIsSetupWizardOpen] = useState<boolean>(() => !loadSetupCompleted());
+  const [openImportTrigger, setOpenImportTrigger] = useState(0);
 
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
   const detailOrder = orders.find((o) => o.id === detailOrderId) || null;
@@ -215,8 +231,8 @@ export default function App() {
     setUndoStack(rest);
     setOrders(previousSnapshot);
 
-    if (cloudUser) {
-      const uid = cloudUser.uid;
+    if (cloudUser && activeWorkspaceUid) {
+      const uid = activeWorkspaceUid;
       const prevIds = new Set(previousSnapshot.map((o) => sanitizeDocId(o.id)));
       orders.forEach((curr) => {
         if (!prevIds.has(sanitizeDocId(curr.id))) {
@@ -224,9 +240,12 @@ export default function App() {
         }
       });
       previousSnapshot.forEach((o) => {
-        upsertOrderInCloud(uid, o, cloudOrderIdsRef.current.has(sanitizeDocId(o.id))).catch(
-          console.error
-        );
+        upsertOrderInCloud(
+          uid,
+          o,
+          cloudOrderIdsRef.current.has(sanitizeDocId(o.id)),
+          activeAuthorizedEmails
+        ).catch(console.error);
       });
     }
 
@@ -235,7 +254,7 @@ export default function App() {
       sub: 'Ripristinato lo stato precedente degli ordini.',
     });
     setTimeout(() => setPeriodNotification(null), 3500);
-  }, [undoStack, cloudUser, orders]);
+  }, [undoStack, cloudUser, activeWorkspaceUid, activeAuthorizedEmails, orders]);
 
   // Global Keyboard Shortcuts: Ctrl+K / Cmd+K (Command Palette) & Ctrl+Z / Cmd+Z (Undo)
   useEffect(() => {
@@ -292,6 +311,7 @@ export default function App() {
       setCloudUser(user);
 
       if (!user) {
+        setWorkspaceContext(null);
         setCloudStatus('local');
         cloudOrderIdsRef.current.clear();
         cloudTemplateIdsRef.current.clear();
@@ -306,57 +326,113 @@ export default function App() {
 
       setCloudStatus('connecting');
       try {
-        await ensureUserWorkspace(user);
+        const localWorkEmail = loadSharedWorkEmail();
+        let wsCtx = await resolveWorkspaceContext(user, localWorkEmail);
         if (cancelled) return;
 
-        await migrateLocalDataToCloudIfNeeded(
-          user.uid,
-          loadOrders(),
-          loadTemplates(),
-          loadRules(),
-          loadLogs(),
-          loadPlaceholders()
-        );
-        if (cancelled) return;
+        // If primary owner already configured a work email locally before signing in, apply & backfill now
+        if (
+          !wsCtx.isCollaborator &&
+          localWorkEmail &&
+          localWorkEmail !== wsCtx.sharedWorkEmail &&
+          (user.email || '').trim().toLowerCase() !== localWorkEmail
+        ) {
+          const syncedShare = await syncSharedWorkEmailInCloud(
+            user,
+            localWorkEmail,
+            wsCtx.sharedWorkEmail
+          );
+          if (cancelled) return;
+          wsCtx = {
+            ...wsCtx,
+            sharedWorkEmail: syncedShare.sharedWorkEmail,
+            authorizedEmails: syncedShare.authorizedEmails,
+          };
+        } else if (!wsCtx.isCollaborator && wsCtx.sharedWorkEmail) {
+          saveSharedWorkEmail(wsCtx.sharedWorkEmail);
+          setSharedWorkEmail(wsCtx.sharedWorkEmail);
+        }
+
+        setWorkspaceContext(wsCtx);
+
+        if (!wsCtx.isCollaborator) {
+          await migrateLocalDataToCloudIfNeeded(
+            wsCtx.workspaceUid,
+            loadOrders(),
+            loadTemplates(),
+            loadRules(),
+            loadLogs(),
+            loadPlaceholders(),
+            wsCtx.authorizedEmails
+          );
+          if (cancelled) return;
+        }
 
         unsubOrders = subscribeUserOrders(
-          user.uid,
+          wsCtx.workspaceUid,
           (cloudOrders) => {
             cloudOrderIdsRef.current = new Set(cloudOrders.map((o) => sanitizeDocId(o.id)));
             setOrders(cloudOrders);
             setCloudStatus('synced');
           },
-          () => setCloudStatus('error')
+          () => setCloudStatus('error'),
+          user.email,
+          wsCtx.isCollaborator
         );
 
-        unsubTemplates = subscribeUserTemplates(user.uid, (cloudTpls) => {
-          cloudTemplateIdsRef.current = new Set(cloudTpls.map((t) => sanitizeDocId(t.id)));
-          setTemplates(cloudTpls);
-        });
+        unsubTemplates = subscribeUserTemplates(
+          wsCtx.workspaceUid,
+          (cloudTpls) => {
+            cloudTemplateIdsRef.current = new Set(cloudTpls.map((t) => sanitizeDocId(t.id)));
+            setTemplates(cloudTpls);
+          },
+          user.email,
+          wsCtx.isCollaborator
+        );
 
-        unsubRules = subscribeUserRules(user.uid, (cloudRules) => {
-          cloudRuleIdsRef.current = new Set(cloudRules.map((r) => sanitizeDocId(r.id)));
-          setRules(cloudRules);
-        });
+        unsubRules = subscribeUserRules(
+          wsCtx.workspaceUid,
+          (cloudRules) => {
+            cloudRuleIdsRef.current = new Set(cloudRules.map((r) => sanitizeDocId(r.id)));
+            setRules(cloudRules);
+          },
+          user.email,
+          wsCtx.isCollaborator
+        );
 
-        unsubLogs = subscribeUserLogs(user.uid, (cloudLogs) => {
-          cloudLogIdsRef.current = new Set(cloudLogs.map((l) => sanitizeDocId(l.id)));
-          setLogs(cloudLogs);
-        });
+        unsubLogs = subscribeUserLogs(
+          wsCtx.workspaceUid,
+          (cloudLogs) => {
+            cloudLogIdsRef.current = new Set(cloudLogs.map((l) => sanitizeDocId(l.id)));
+            setLogs(cloudLogs);
+          },
+          user.email,
+          wsCtx.isCollaborator
+        );
 
-        unsubPlaceholders = subscribeUserPlaceholders(user.uid, (cloudPhs) => {
-          cloudPlaceholderIdsRef.current = new Set(cloudPhs.map((p) => sanitizeDocId(p.id)));
-          if (cloudPhs.length > 0) {
-            setPlaceholders(cloudPhs);
-          }
-        });
+        unsubPlaceholders = subscribeUserPlaceholders(
+          wsCtx.workspaceUid,
+          (cloudPhs) => {
+            cloudPlaceholderIdsRef.current = new Set(cloudPhs.map((p) => sanitizeDocId(p.id)));
+            if (cloudPhs.length > 0) {
+              setPlaceholders(cloudPhs);
+            }
+          },
+          user.email,
+          wsCtx.isCollaborator
+        );
 
-        unsubDriveTargets = subscribeUserDriveTargets(user.uid, (cloudTargets) => {
-          cloudDriveTargetIdsRef.current = new Set(cloudTargets.map((t) => sanitizeDocId(t.id)));
-          setDriveTargets(cloudTargets);
-        });
+        unsubDriveTargets = subscribeUserDriveTargets(
+          wsCtx.workspaceUid,
+          (cloudTargets) => {
+            cloudDriveTargetIdsRef.current = new Set(cloudTargets.map((t) => sanitizeDocId(t.id)));
+            setDriveTargets(cloudTargets);
+          },
+          user.email,
+          wsCtx.isCollaborator
+        );
 
-        unsubSecurity = subscribeUserSecurityConfig(user.uid, (cloudSec) => {
+        unsubSecurity = subscribeUserSecurityConfig(wsCtx.workspaceUid, (cloudSec) => {
           if (cloudSec) {
             cloudSecurityExistsRef.current = true;
             setSecurityConfig(cloudSec);
@@ -390,6 +466,38 @@ export default function App() {
       if (unsubGlobalLock) unsubGlobalLock();
     };
   }, []);
+
+  const handleSaveSharedWorkEmail = async (nextWorkEmail: string) => {
+    const clean = nextWorkEmail.trim().toLowerCase();
+    saveSharedWorkEmail(clean);
+    setSharedWorkEmail(clean);
+
+    if (cloudUser && workspaceContext && !workspaceContext.isCollaborator) {
+      const res = await syncSharedWorkEmailInCloud(
+        cloudUser,
+        clean,
+        workspaceContext.sharedWorkEmail
+      );
+      setWorkspaceContext((prev) =>
+        prev
+          ? {
+              ...prev,
+              sharedWorkEmail: res.sharedWorkEmail,
+              authorizedEmails: res.authorizedEmails,
+            }
+          : prev
+      );
+      setPeriodNotification({
+        message: res.sharedWorkEmail
+          ? `Account lavoro autorizzato: ${res.sharedWorkEmail}`
+          : 'Condivisione account lavoro rimossa',
+        sub: res.sharedWorkEmail
+          ? 'Ora accedendo dall’ufficio con questa email Google vedrai gli stessi identici dati.'
+          : 'Solo il tuo account personale accede ora all’archivio Firebase.',
+      });
+      setTimeout(() => setPeriodNotification(null), 5000);
+    }
+  };
 
   const handleCloudSignIn = async () => {
     setCloudStatus('connecting');
@@ -434,10 +542,13 @@ export default function App() {
   // ==========================================
   const handleSavePlaceholders = (next: PlaceholderDefinition[]) => {
     setPlaceholders(next);
-    if (cloudUser) {
-      replaceAllPlaceholdersInCloud(cloudUser.uid, next, cloudPlaceholderIdsRef.current).catch(
-        console.error
-      );
+    if (cloudUser && activeWorkspaceUid) {
+      replaceAllPlaceholdersInCloud(
+        activeWorkspaceUid,
+        next,
+        cloudPlaceholderIdsRef.current,
+        activeAuthorizedEmails
+      ).catch(console.error);
     }
   };
 
@@ -462,10 +573,13 @@ export default function App() {
       hasUnlockedSessionRef.current = true;
       setIsSessionUnlocked(true);
     }
-    if (cloudUser) {
-      saveSecurityConfigInCloud(cloudUser.uid, next, cloudSecurityExistsRef.current).catch(
-        console.error
-      );
+    if (cloudUser && activeWorkspaceUid && !workspaceContext?.isCollaborator) {
+      saveSecurityConfigInCloud(
+        activeWorkspaceUid,
+        next,
+        cloudSecurityExistsRef.current,
+        activeAuthorizedEmails
+      ).catch(console.error);
       if (isVerifiedGoogleAdmin(cloudUser.email)) {
         saveGlobalLockInCloud(next.isLocked, next.lockReason, next.lockedAt).catch(console.error);
       }
@@ -486,10 +600,13 @@ export default function App() {
     setGlobalLock(null);
     hasUnlockedSessionRef.current = true;
     setIsSessionUnlocked(true);
-    if (cloudUser) {
-      saveSecurityConfigInCloud(cloudUser.uid, unlocked, cloudSecurityExistsRef.current).catch(
-        console.error
-      );
+    if (cloudUser && activeWorkspaceUid && !workspaceContext?.isCollaborator) {
+      saveSecurityConfigInCloud(
+        activeWorkspaceUid,
+        unlocked,
+        cloudSecurityExistsRef.current,
+        activeAuthorizedEmails
+      ).catch(console.error);
       if (isVerifiedGoogleAdmin(cloudUser.email)) {
         saveGlobalLockInCloud(false, '', '').catch(console.error);
       }
@@ -510,15 +627,16 @@ export default function App() {
         }
         return [...prev, target];
       });
-      if (cloudUser) {
+      if (cloudUser && activeWorkspaceUid) {
         upsertDriveTargetInCloud(
-          cloudUser.uid,
+          activeWorkspaceUid,
           target,
-          cloudDriveTargetIdsRef.current.has(sanitizeDocId(target.id))
+          cloudDriveTargetIdsRef.current.has(sanitizeDocId(target.id)),
+          activeAuthorizedEmails
         ).catch(console.error);
       }
     },
-    [cloudUser]
+    [cloudUser, activeWorkspaceUid, activeAuthorizedEmails]
   );
 
   const handleSyncSingleDriveTarget = useCallback(
@@ -592,8 +710,8 @@ export default function App() {
 
   const handleDeleteDriveTarget = (targetId: string) => {
     setDriveTargets((prev) => prev.filter((t) => t.id !== targetId));
-    if (cloudUser) {
-      deleteDriveTargetInCloud(cloudUser.uid, targetId).catch(console.error);
+    if (cloudUser && activeWorkspaceUid) {
+      deleteDriveTargetInCloud(activeWorkspaceUid, targetId).catch(console.error);
     }
   };
 
@@ -761,16 +879,26 @@ export default function App() {
       return next;
     });
 
-    if (cloudUser) {
-      const uid = cloudUser.uid;
-      upsertOrderInCloud(uid, trackedSaved, cloudOrderIdsRef.current.has(sanitizeDocId(trackedSaved.id))).catch(console.error);
+    if (cloudUser && activeWorkspaceUid) {
+      const uid = activeWorkspaceUid;
+      upsertOrderInCloud(
+        uid,
+        trackedSaved,
+        cloudOrderIdsRef.current.has(sanitizeDocId(trackedSaved.id)),
+        activeAuthorizedEmails
+      ).catch(console.error);
       if (updatedExistingFutureOrder) {
         const f = updatedExistingFutureOrder as Order;
-        upsertOrderInCloud(uid, f, cloudOrderIdsRef.current.has(sanitizeDocId(f.id))).catch(console.error);
+        upsertOrderInCloud(
+          uid,
+          f,
+          cloudOrderIdsRef.current.has(sanitizeDocId(f.id)),
+          activeAuthorizedEmails
+        ).catch(console.error);
       }
       if (createdFutureOrder) {
         const c = createdFutureOrder as Order;
-        upsertOrderInCloud(uid, c, false).catch(console.error);
+        upsertOrderInCloud(uid, c, false, activeAuthorizedEmails).catch(console.error);
       }
     }
   };
@@ -778,8 +906,8 @@ export default function App() {
   const handleDeleteOrder = (orderId: string) => {
     pushUndoSnapshot(orders);
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
-    if (cloudUser) {
-      deleteOrderInCloud(cloudUser.uid, orderId).catch(console.error);
+    if (cloudUser && activeWorkspaceUid) {
+      deleteOrderInCloud(activeWorkspaceUid, orderId).catch(console.error);
     }
   };
 
@@ -841,12 +969,13 @@ export default function App() {
     });
     setTimeout(() => setPeriodNotification(null), 5000);
 
-    if (cloudUser) {
+    if (cloudUser && activeWorkspaceUid) {
       batchSyncImportedOrdersInCloud(
-        cloudUser.uid,
+        activeWorkspaceUid,
         finalUpserts,
         cloudOrderIdsRef.current,
-        deleteIds
+        deleteIds,
+        activeAuthorizedEmails
       ).catch(console.error);
     }
   };
@@ -960,8 +1089,8 @@ export default function App() {
       return [...cleanSheetOrders, ...otherPeriods];
     });
 
-    if (cloudUser) {
-      const uid = cloudUser.uid;
+    if (cloudUser && activeWorkspaceUid) {
+      const uid = activeWorkspaceUid;
       const newIds = new Set(cleanSheetOrders.map((o) => sanitizeDocId(o.id)));
       for (const oldId of oldPeriodOrderIds) {
         if (!newIds.has(sanitizeDocId(oldId))) {
@@ -969,7 +1098,12 @@ export default function App() {
         }
       }
       for (const o of cleanSheetOrders) {
-        upsertOrderInCloud(uid, o, cloudOrderIdsRef.current.has(sanitizeDocId(o.id))).catch(console.error);
+        upsertOrderInCloud(
+          uid,
+          o,
+          cloudOrderIdsRef.current.has(sanitizeDocId(o.id)),
+          activeAuthorizedEmails
+        ).catch(console.error);
       }
     }
 
@@ -994,19 +1128,20 @@ export default function App() {
       }
       return [...prev, saved];
     });
-    if (cloudUser) {
+    if (cloudUser && activeWorkspaceUid) {
       upsertTemplateInCloud(
-        cloudUser.uid,
+        activeWorkspaceUid,
         saved,
-        cloudTemplateIdsRef.current.has(sanitizeDocId(saved.id))
+        cloudTemplateIdsRef.current.has(sanitizeDocId(saved.id)),
+        activeAuthorizedEmails
       ).catch(console.error);
     }
   };
 
   const handleDeleteTemplate = (templateId: string) => {
     setTemplates((prev) => prev.filter((t) => t.id !== templateId));
-    if (cloudUser) {
-      deleteTemplateInCloud(cloudUser.uid, templateId).catch(console.error);
+    if (cloudUser && activeWorkspaceUid) {
+      deleteTemplateInCloud(activeWorkspaceUid, templateId).catch(console.error);
     }
   };
 
@@ -1021,19 +1156,20 @@ export default function App() {
       }
       return [...prev, saved];
     });
-    if (cloudUser) {
+    if (cloudUser && activeWorkspaceUid) {
       upsertRuleInCloud(
-        cloudUser.uid,
+        activeWorkspaceUid,
         saved,
-        cloudRuleIdsRef.current.has(sanitizeDocId(saved.id))
+        cloudRuleIdsRef.current.has(sanitizeDocId(saved.id)),
+        activeAuthorizedEmails
       ).catch(console.error);
     }
   };
 
   const handleDeleteRule = (ruleId: string) => {
     setRules((prev) => prev.filter((r) => r.id !== ruleId));
-    if (cloudUser) {
-      deleteRuleInCloud(cloudUser.uid, ruleId).catch(console.error);
+    if (cloudUser && activeWorkspaceUid) {
+      deleteRuleInCloud(activeWorkspaceUid, ruleId).catch(console.error);
     }
   };
 
@@ -1061,10 +1197,13 @@ export default function App() {
       return [...rolledRules, ...prev];
     });
 
-    if (cloudUser) {
-      batchUpsertRulesInCloud(cloudUser.uid, rolledRules, cloudRuleIdsRef.current).catch(
-        console.error
-      );
+    if (cloudUser && activeWorkspaceUid) {
+      batchUpsertRulesInCloud(
+        activeWorkspaceUid,
+        rolledRules,
+        cloudRuleIdsRef.current,
+        activeAuthorizedEmails
+      ).catch(console.error);
     }
 
     setPeriodNotification({
@@ -1096,11 +1235,16 @@ export default function App() {
       })
     );
 
-    if (cloudUser) {
-      const uid = cloudUser.uid;
-      addLogInCloud(uid, newLog).catch(console.error);
+    if (cloudUser && activeWorkspaceUid) {
+      const uid = activeWorkspaceUid;
+      addLogInCloud(uid, newLog, activeAuthorizedEmails).catch(console.error);
       for (const ord of affectedOrders) {
-        upsertOrderInCloud(uid, ord, cloudOrderIdsRef.current.has(sanitizeDocId(ord.id))).catch(console.error);
+        upsertOrderInCloud(
+          uid,
+          ord,
+          cloudOrderIdsRef.current.has(sanitizeDocId(ord.id)),
+          activeAuthorizedEmails
+        ).catch(console.error);
       }
     }
   };
@@ -1113,16 +1257,75 @@ export default function App() {
     };
     const tracked = trackOrderChanges(targetOrder, baseNext);
     setOrders((prev) => prev.map((o) => (o.id === targetOrder.id ? tracked : o)));
-    if (cloudUser) {
-      upsertOrderInCloud(cloudUser.uid, tracked, cloudOrderIdsRef.current.has(sanitizeDocId(tracked.id))).catch(console.error);
+    if (cloudUser && activeWorkspaceUid) {
+      upsertOrderInCloud(
+        activeWorkspaceUid,
+        tracked,
+        cloudOrderIdsRef.current.has(sanitizeDocId(tracked.id)),
+        activeAuthorizedEmails
+      ).catch(console.error);
     }
   };
 
   const handleClearLogs = () => {
     const idsToDelete = logs.map((l) => l.id);
     setLogs([]);
-    if (cloudUser && idsToDelete.length > 0) {
-      clearLogsInCloud(cloudUser.uid, idsToDelete).catch(console.error);
+    if (cloudUser && activeWorkspaceUid && idsToDelete.length > 0) {
+      clearLogsInCloud(activeWorkspaceUid, idsToDelete).catch(console.error);
+    }
+  };
+
+  const handleCompleteSetupWizard = async ({
+    year,
+    quarter,
+    dataChoice,
+    outlookEmail,
+    workGoogleEmail,
+    postAction,
+  }: {
+    year: number;
+    quarter: Trimestre;
+    dataChoice: InitialDataChoice;
+    outlookEmail: string;
+    workGoogleEmail: string;
+    postAction: 'none' | 'import_excel' | 'new_order';
+  }) => {
+    setCurrentYear(year);
+    setCurrentQuarter(quarter);
+    setOutlookSenderEmail(outlookEmail);
+
+    if (workGoogleEmail.trim().toLowerCase() !== sharedWorkEmail) {
+      await handleSaveSharedWorkEmail(workGoogleEmail).catch(console.error);
+    }
+
+    if (dataChoice === 'empty_sheet' || dataChoice === 'import_excel') {
+      if (orders.length > 0) {
+        pushUndoSnapshot(orders);
+        const idsToDelete = orders.map((o) => o.id);
+        setOrders([]);
+        if (cloudUser && activeWorkspaceUid) {
+          idsToDelete.forEach((id) => {
+            deleteOrderInCloud(activeWorkspaceUid, id).catch(console.error);
+          });
+        }
+      }
+    }
+
+    saveSetupCompleted(true);
+    setIsSetupWizardOpen(false);
+    setActiveTab('ordini');
+
+    if (postAction === 'import_excel') {
+      setOpenImportTrigger((c) => c + 1);
+    } else if (postAction === 'new_order') {
+      setEditingOrder(null);
+      setIsOrderModalOpen(true);
+    } else {
+      setPeriodNotification({
+        message: 'Configurazione iniziale salvata!',
+        sub: `Periodo attivo: ${year} · ${quarter}. Puoi riaprire "Configura" in alto in qualsiasi momento.`,
+      });
+      setTimeout(() => setPeriodNotification(null), 5000);
     }
   };
 
@@ -1171,6 +1374,8 @@ export default function App() {
         onOpenSecurityModal={() => setIsAdminSecurityModalOpen(true)}
         isPasswordProtected={effectiveSecurityConfig.accessPasswordEnabled}
         onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+        onOpenSetupWizard={() => setIsSetupWizardOpen(true)}
+        isSharedCollaborator={Boolean(workspaceContext?.isCollaborator)}
       />
 
       {/* Main Container */}
@@ -1192,6 +1397,7 @@ export default function App() {
             onGenerateNewPeriod={handleGenerateNewPeriod}
             canUndo={undoStack.length > 0}
             onUndo={handleUndo}
+            openImportTrigger={openImportTrigger}
           />
         )}
 
@@ -1258,6 +1464,7 @@ export default function App() {
             onNavigateTab={(tab) => setActiveTab(tab)}
             onOpenDriveSync={() => setIsDriveSyncModalOpen(true)}
             onOpenSecurityModal={() => setIsAdminSecurityModalOpen(true)}
+            onOpenSetupWizard={() => setIsSetupWizardOpen(true)}
           />
         )}
       </main>
@@ -1351,6 +1558,30 @@ export default function App() {
         onEditOrder={handleEditOrder}
         onOpenSendEmail={handleOpenSendEmail}
         onNewOrder={handleNewOrder}
+      />
+
+      <SetupWizardModal
+        isOpen={isSetupWizardOpen}
+        onClose={(markCompleted) => {
+          if (markCompleted) saveSetupCompleted(true);
+          setIsSetupWizardOpen(false);
+        }}
+        currentYear={currentYear}
+        currentQuarter={currentQuarter}
+        ordersCount={orders.length}
+        cloudUserEmail={cloudUser?.email || null}
+        cloudStatus={cloudStatus}
+        workspaceContext={workspaceContext}
+        sharedWorkEmail={sharedWorkEmail}
+        driveTargetsCount={driveTargets.filter((t) => t.autoSync).length + localHandles.length}
+        outlookSenderEmail={outlookSenderEmail}
+        securityConfig={effectiveSecurityConfig}
+        onCloudSignIn={handleCloudSignIn}
+        onSaveSharedWorkEmail={handleSaveSharedWorkEmail}
+        onOpenDriveSync={() => setIsDriveSyncModalOpen(true)}
+        onOpenSecurityModal={() => setIsAdminSecurityModalOpen(true)}
+        onSaveSecurityConfig={handleSaveSecurityConfig}
+        onCompleteSetup={handleCompleteSetupWizard}
       />
 
       {/* Period & Rollover Toast Notification */}

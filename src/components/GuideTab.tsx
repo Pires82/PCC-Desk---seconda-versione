@@ -16,6 +16,7 @@ import {
   CalendarClock,
   BarChart3,
   Laptop,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { Trimestre, TRIMESTRI, StatoSemplice } from '../types';
 import {
@@ -41,6 +42,7 @@ interface GuideTabProps {
   onNavigateTab: (tab: GuideNavigateTarget) => void;
   onOpenDriveSync?: () => void;
   onOpenSecurityModal?: () => void;
+  onOpenSetupWizard?: () => void;
 }
 
 interface GuideStep {
@@ -49,7 +51,7 @@ interface GuideStep {
 }
 
 interface GuideSection {
-  id: 'tutti' | 'ordini' | 'date' | 'modelli' | 'automazione' | 'outlook' | 'cloud';
+  id: 'tutti' | 'setup' | 'ordini' | 'date' | 'modelli' | 'automazione' | 'outlook' | 'cloud';
   indice: string;
   categoria: string;
   tempoLettura: string;
@@ -101,6 +103,7 @@ export const GuideTab: React.FC<GuideTabProps> = ({
   onNavigateTab,
   onOpenDriveSync,
   onOpenSecurityModal,
+  onOpenSetupWizard,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<GuideSection['id']>('tutti');
   const [searchQuery, setSearchQuery] = useState('');
@@ -159,22 +162,66 @@ export const GuideTab: React.FC<GuideTabProps> = ({
 
   const sections: GuideSection[] = [
     {
-      id: 'ordini',
+      id: 'setup',
       indice: '01',
-      categoria: 'Ordini, Excel & Accesso MEF',
-      tempoLettura: '4 min',
-      titolo: 'Tabella Ordini, Semaforo Materiale, Login MEF/SPID e Excel Colorato',
+      categoria: 'Primo Avvio & Procedura Guidata',
+      tempoLettura: '3 min',
+      titolo: 'Procedura Guidata Iniziale ("Configura"), Firebase Cloud & Doppio Account Casa/Ufficio',
       sottotitolo:
-        'Gestisci tutti gli enti nella scheda "Ordini": filtri per colonna in stile Excel, importazione ed esportazione a colori, semaforo delle 4 voci, Diario cronologico e accesso assistito MEF/SPID.',
-      immagine: imgOrdini,
-      altImmagine: 'Flusso di lavoro della tabella Ordini PCC Desk con stati materiale e collegamento Excel',
+        'Al primo avvio (o cliccando "Configura" in alto in qualsiasi momento) imposti in 4 passaggi semplici il trimestre, il cloud Firebase collegato a birredda@gmail.com, l’eventuale seconda email di lavoro e la sola casella di posta Outlook aziendale.',
+      immagine: imgCloud,
+      altImmagine: 'Procedura guidata iniziale a 4 step e configurazione Firebase Casa/Ufficio in PCC Desk',
       didascalia:
-        'Tabella Ordini: semaforo materiale (Verde/Giallo), stato lavorazione (W, P, ✓, ✕), filtri per colonna Excel e collegamento bidirezionale .xlsx.',
+        'Configurazione Guidata 4 Step: trimestre attivo, importazione Excel, verifica Firebase, condivisione Casa/Ufficio e email Outlook di lavoro.',
       passi: [
+        {
+          titolo: 'Step 1 — Scelta Trimestre e Dati Iniziali',
+          dettaglio:
+            'Scegli l’anno e il trimestre su cui iniziare a lavorare e decidi se caricare subito il tuo prospetto .xlsx con "Importa Excel", partire con un foglio vuoto o mantenere i Comuni di esempio.',
+        },
+        {
+          titolo: 'Step 2 — Database Cloud Firebase (birredda@gmail.com)',
+          dettaglio:
+            'Verifica che il progetto Firebase sia collegato in tempo reale. I tuoi ordini, modelli, regole, segnalibri, cronologia invii e impostazioni Drive vengono salvati sul profilo principale amministratore (birredda@gmail.com). Se serve, dallo stesso passaggio puoi anche controllare o inserire una configurazione Firebase personalizzata.',
+        },
+        {
+          titolo: 'Step 3 — Doppio Account Google sugli stessi dati + Email Outlook di Lavoro',
+          dettaglio:
+            'Inserisci il tuo secondo account Google (quello dell’ufficio) tra le "Email autorizzate": accedendo da casa con birredda@gmail.com o dall’ufficio con l’account di lavoro vedrai e modificherai gli stessi identici dati in tempo reale. Nel campo dedicato indichi invece l’unica email aziendale da usare per l’invio tramite Microsoft Outlook.',
+        },
+        {
+          titolo: 'Step 4 — Password Facoltativa e Avvio Rapido',
+          dettaglio:
+            'Decidi se attivare una password all’apertura dell’app (con sblocco di emergenza sempre garantito a birredda@gmail.com) e concludi il wizard. Puoi riaprire "Configura" dalla barra in alto in qualunque momento.',
+        },
+      ],
+      suggerimentoPratico:
+        'La prima volta collega subito il tuo account birredda@gmail.com da "Configura" o dal tasto Cloud in alto così il database condiviso diventa subito attivo.',
+      azioneLabel: onOpenSetupWizard ? 'Apri Configurazione Guidata' : 'Vai a Ordini',
+      onAzione: () => (onOpenSetupWizard ? onOpenSetupWizard() : onNavigateTab('ordini')),
+    },
+    {
+      id: 'ordini',
+      indice: '02',
+      categoria: 'Ordini, Filtri & Accesso MEF',
+      tempoLettura: '4 min',
+      titolo: 'Tabella Ordini, Filtri Rapidi Centrati, Semaforo Materiale, Login MEF/SPID & Excel',
+      sottotitolo:
+        'Gestisci tutti gli enti nella scheda "Ordini": 7 contatori cliccabili (Enti Foglio, Lavorabili, Mat. Mancante, Completati, In Lavorazione, In Attesa Ordine, Annullati), filtri per colonna Excel, semaforo delle 4 voci, Diario cronologico e accesso assistito MEF/SPID.',
+      immagine: imgOrdini,
+      altImmagine: 'Flusso di lavoro della tabella Ordini PCC Desk con contatori centrati, stati materiale e Excel',
+      didascalia:
+        'Tabella Ordini: 7 contatori-filtro centrati in alto, semaforo materiale (Verde/Giallo), stato lavorazione (W, P, ✓, ✕) e export Excel a colori.',
+      passi: [
+        {
+          titolo: 'I 7 Riquadri Contatore / Filtro Rapido sopra la Tabella',
+          dettaglio:
+            'In alto trovi i 7 riquadri centrati e cliccabili: Enti Foglio, Lavorabili (materiale tutto pronto), Mat. Mancante, Completati, In Lavorazione, In Attesa Ordine e Annullati. Un clic su un riquadro filtra istantaneamente l’elenco; la barra subito sotto offre i preset rapidi in un clic e la ricerca istantanea.',
+        },
         {
           titolo: 'Importazione ed Esportazione Excel (.xlsx) con colori originali',
           dettaglio:
-            'Nella scheda "Ordini", usa "Importa Excel" per caricare il prospetto completo (Comune, Credenziali, Referenti multipli, Email, Telefoni, Attivazione, Step, Report e Finito, saltando la colonna G). "Esporta Excel (.xlsx)" salva il foglio mantenendo esattamente i colori di righe e celle.',
+            'Usa "Importa Excel" per caricare il prospetto completo (Comune, Credenziali, Referenti multipli, Email, Telefoni, Attivazione, Step, Report e Finito, saltando la colonna G). "Esporta Excel (.xlsx)" salva il foglio mantenendo esattamente i colori di righe e celle.',
         },
         {
           titolo: 'Semaforo Materiale (4 voci + data automatica Export)',
@@ -182,14 +229,9 @@ export const GuideTab: React.FC<GuideTabProps> = ({
             'Le 3 voci obbligatorie sono Non pagate, 003 e Password. Quando tutte sono "Sì" o "Fare senza", la cella diventa Verde (Lavorabile); se almeno una è "No" diventa Gialla. Se imposti Export su "In elaborazione", viene aggiunta in automatico la data odierna (es. In elaborazione 16/11/2026) con avviso visivo sulla riga se resta fermo da 5+ giorni.',
         },
         {
-          titolo: 'Stati riga (W / P / ✓ / ✕), Referenti multipli e Diario Ente',
+          titolo: 'Stati riga (W / P / ✓ / ✕), Diario Ente e Login MEF / SPID',
           dettaglio:
-            'Nella colonna Stato scegli rapidamente tra W (In attesa ordine, riga blu), P (In lavorazione), ✓ (Completato, riga verde) e ✕ (Annullato, riga rossa). Nella Scheda Ente puoi inserire più referenti con blocchi separati di Telefono ed Email. Cliccando sul nome del Comune apri il Diario Cronologico completo delle attività e delle statistiche.',
-        },
-        {
-          titolo: 'Assistente Login MEF / SPID & Copia rapida per Ditto',
-          dettaglio:
-            'Accanto alle credenziali puoi copiare con un clic Username o Password (ottimizzato anche per appunti Ditto su Windows), aprire l’Assistente Login MEF o il portale SPID con il provider selezionato (PosteID, Aruba, InfoCert, SPIDmail, ecc.) e salvare il segnalibro autofill universale.',
+            'Nella colonna Stato scegli rapidamente tra W (In attesa ordine, riga blu), P (In lavorazione), ✓ (Completato, riga verde) e ✕ (Annullato, riga rossa). Cliccando sul nome del Comune apri il Diario Cronologico completo; accanto alle credenziali copi Username/Password (ottimizzato anche per appunti Ditto) o apri l’Assistente Login MEF/SPID.',
         },
       ],
       suggerimentoPratico:
@@ -199,7 +241,7 @@ export const GuideTab: React.FC<GuideTabProps> = ({
     },
     {
       id: 'date',
-      indice: '02',
+      indice: '03',
       categoria: 'Date Dinamiche & Ribaltamento',
       tempoLettura: '4 min',
       titolo: 'Ribaltamento Trimestri/Anni e Calcolo Automatico Date 003 / Non Pagate',
@@ -238,7 +280,7 @@ export const GuideTab: React.FC<GuideTabProps> = ({
     },
     {
       id: 'modelli',
-      indice: '03',
+      indice: '04',
       categoria: 'Modelli Email & Segnalibri',
       tempoLettura: '3 min',
       titolo: 'Editor HTML (Arial 10pt, Grassetto/Sottolineato) e Segnalibri Dinamici',
@@ -272,7 +314,7 @@ export const GuideTab: React.FC<GuideTabProps> = ({
     },
     {
       id: 'automazione',
-      indice: '04',
+      indice: '05',
       categoria: 'Automazione Massiva Programmata',
       tempoLettura: '4 min',
       titolo: 'Invio Massivo Programmato a Tutti i Comuni & Sequenze Automatiche a 3 Step',
@@ -311,16 +353,16 @@ export const GuideTab: React.FC<GuideTabProps> = ({
     },
     {
       id: 'outlook',
-      indice: '05',
-      categoria: 'Programma Outlook PC (2 Indirizzi)',
+      indice: '06',
+      categoria: 'Programma Outlook PC (Solo Lavoro)',
       tempoLettura: '3 min',
-      titolo: 'Collega Microsoft Outlook del tuo PC Windows (anche con 2 indirizzi di lavoro)',
+      titolo: 'Collega Microsoft Outlook del PC Windows usando SOLO l’Email di Lavoro',
       sottotitolo:
-        'Usa direttamente il software Microsoft Outlook installato sul PC (anche con domini aziendali non @outlook.com), scegliendo l’account mittente esatto tramite Ponte Locale o file .EML.',
+        'Anche se il gestionale è sincronizzato con il tuo account Google personale (birredda@gmail.com), Microsoft Outlook invia e crea bozze esclusivamente con la tua casella di lavoro tramite Ponte Locale o file .EML.',
       immagine: imgModelli,
-      altImmagine: 'Collegamento diretto con il software Microsoft Outlook Windows a 2 account',
+      altImmagine: 'Collegamento diretto con il software Microsoft Outlook Windows con indirizzo mittente aziendale',
       didascalia:
-        'Motore Outlook Windows: rileva i tuoi account aziendali in Outlook e usa SendUsingAccount per inviare o creare bozze dal solo indirizzo selezionato.',
+        'Motore Outlook Windows: usa SendUsingAccount per inviare o creare bozze sempre e solo dal tuo indirizzo Outlook di lavoro configurato.',
       passi: [
         {
           titolo: 'Modalità 1 — Ponte Locale in Tempo Reale (avvia_app_windows.bat)',
@@ -328,9 +370,9 @@ export const GuideTab: React.FC<GuideTabProps> = ({
             'Scarica il pacchetto dalla scheda "App Python", apri Microsoft Outlook sul PC e lancia "avvia_app_windows.bat". Il gestionale web rileva automaticamente la connessione locale (http://127.0.0.1:5678) e può inviare o salvare bozze direttamente nel tuo Outlook con un clic.',
         },
         {
-          titolo: 'Modalità 2 — Scelta esatta tra 2 indirizzi email in Outlook',
+          titolo: 'Modalità 2 — Separazione netta: Posta solo Lavoro vs Cloud Personale',
           dettaglio:
-            'Se in Outlook gestisci due caselle differenti, indica l’indirizzo voluto nel campo "Account Mittente Outlook" (in Invio Singolo, Regole o App Python): il motore Python imposta la proprietà COM SendUsingAccount di Outlook per usare esclusivamente quell’account.',
+            'L’email di lavoro configurata in "Configura" (o in Invio Singolo / App Python) viene usata unicamente per Outlook (proprietà COM SendUsingAccount), senza toccare l’account Google personale usato per Firebase. Così puoi gestire i dati da casa su birredda@gmail.com e spedire sempre dall’indirizzo aziendale.',
         },
         {
           titolo: 'Modalità 3 — Scheduler Windows offline + File .EML universali',
@@ -345,31 +387,36 @@ export const GuideTab: React.FC<GuideTabProps> = ({
     },
     {
       id: 'cloud',
-      indice: '06',
-      categoria: 'Statistiche, Cloud, Drive & Sicurezza',
+      indice: '07',
+      categoria: 'Casa/Ufficio, Drive Multi-Account, Statistiche & Sicurezza',
       tempoLettura: '4 min',
-      titolo: 'Statistiche Globali PDF, Sync Casa/Ufficio, Google Drive / OneDrive & Sicurezza',
+      titolo: '2 Account Google sugli Stessi Dati, Drive Personale/Lavoro, Statistiche PDF & Sicurezza',
       sottotitolo:
-        'Analizza il fatturato annuale per codice servizio, sincronizza i dati tra PC diversi, salva Excel in tempo reale su Drive o OneDrive e proteggi PCC Desk con password e blocco amministratore.',
+        'Lavora da Casa (birredda@gmail.com) e dall’Ufficio (email Google lavoro) sullo stesso identico database Firebase, sincronizza Excel su entrambi i Google Drive o OneDrive e analizza il fatturato in PDF.',
       immagine: imgCloud,
-      altImmagine: 'Statistiche globali PDF, sincronizzazione Casa/Ufficio e protezione dati PCC Desk',
+      altImmagine: 'Sincronizzazione Casa/Ufficio con due account Google sullo stesso Firebase, Drive multi-account e sicurezza',
       didascalia:
-        'Controllo completo: reportistica economica PDF/Excel, sync tempo reale Casa/Ufficio, salvataggio Drive/OneDrive e sicurezza amministratore.',
+        'Cloud Condiviso Casa/Ufficio: due account Google sugli stessi dati Firebase, sync multi-account Google Drive / OneDrive e reportistica PDF.',
       passi: [
+        {
+          titolo: 'Due Account Google sugli STESSI identici dati Firebase',
+          dettaglio:
+            'Il proprietario principale dei dati è il tuo account personale birredda@gmail.com. Autorizzando l’email Google dell’ufficio (in "Configura" o "Sicurezza"), quando accedi dall’ufficio compare il badge "Condiviso" nella barra in alto: entrambi gli account lavorano in tempo reale sugli stessi ordini, modelli, regole, log e destinazioni Drive.',
+        },
+        {
+          titolo: 'Google Drive Multi-Account (Personale + Lavoro) & OneDrive / Cartella PC',
+          dettaglio:
+            'Dal tasto "Drive" puoi collegare contemporaneamente sia il tuo Google Drive personale sia il Google Drive di lavoro (anche senza cambiare l’account Firebase attivo), oltre a una cartella locale o OneDrive sul PC, per mantenere il file Excel sempre allineato.',
+        },
         {
           titolo: 'Statistiche Globali per Codici (850252, 850354, 850244, 850399) ed Export PDF',
           dettaglio:
             'Nella scheda "Statistiche Globali" filtri per anno e codice servizio (Arretrati 850252, Allineamento 850354, Scadenze 850244, Altri servizi 850399), controlli importi fatturati vs da fatturare ed esporti il report completo in PDF o Excel multi-foglio.',
         },
         {
-          titolo: 'Sincronizza Casa / Ufficio & Salvataggio su Google Drive / OneDrive',
+          titolo: 'Sicurezza, Passpartout birredda@gmail.com & Scorciatoie Desktop',
           dettaglio:
-            'Clicca "Sincronizza Casa/Ufficio" in alto a destra per lavorare sugli stessi dati da più PC in tempo reale. Con il tasto "Drive" colleghi uno o più account Google Drive oppure una cartella locale/OneDrive per aggiornare automaticamente il file Excel ad ogni modifica.',
-        },
-        {
-          titolo: 'Sicurezza Accesso, Passpartout (pires82@libero.it) & Scorciatoie Desktop',
-          dettaglio:
-            'Dal tasto "Sicurezza" gestisci password di accesso, passpartout di emergenza e blocco totale del programma. Usa Ctrl+K per cercare subito qualsiasi Comune o comando, Ctrl+Z per annullare l’ultima modifica in Ordini, o "Installa App" per aprire PCC Desk come applicazione desktop.',
+            'Dal tasto "Sicurezza" gestisci password di accesso, lista email autorizzate al workspace condiviso, passpartout di emergenza riservato a birredda@gmail.com e blocco totale. Usa Ctrl+K per cercare subito qualsiasi Comune o comando, Ctrl+Z per annullare in Ordini, o "Installa App" per usare PCC Desk come app desktop.',
         },
       ],
       suggerimentoPratico:
@@ -397,12 +444,13 @@ export const GuideTab: React.FC<GuideTabProps> = ({
 
   const filterTabs: { id: GuideSection['id']; label: string; icon: React.ReactNode }[] = [
     { id: 'tutti', label: 'Tutte le guide', icon: <BookOpen className="w-3.5 h-3.5" /> },
-    { id: 'ordini', label: 'Ordini & Excel', icon: <Table2 className="w-3.5 h-3.5" /> },
+    { id: 'setup', label: 'Configurazione Guidata', icon: <SlidersHorizontal className="w-3.5 h-3.5" /> },
+    { id: 'ordini', label: 'Ordini, Filtri & Excel', icon: <Table2 className="w-3.5 h-3.5" /> },
     { id: 'date', label: 'Date Dinamiche', icon: <Calendar className="w-3.5 h-3.5" /> },
     { id: 'modelli', label: 'Modelli & Tag', icon: <Mail className="w-3.5 h-3.5" /> },
     { id: 'automazione', label: 'Automazione Massiva', icon: <Zap className="w-3.5 h-3.5" /> },
-    { id: 'outlook', label: 'Outlook Windows', icon: <Laptop className="w-3.5 h-3.5" /> },
-    { id: 'cloud', label: 'Statistiche, Drive & Sicurezza', icon: <BarChart3 className="w-3.5 h-3.5" /> },
+    { id: 'outlook', label: 'Outlook (Solo Lavoro)', icon: <Laptop className="w-3.5 h-3.5" /> },
+    { id: 'cloud', label: '2 Account Cloud, Drive & Statistiche', icon: <BarChart3 className="w-3.5 h-3.5" /> },
   ];
 
   return (
@@ -416,7 +464,7 @@ export const GuideTab: React.FC<GuideTabProps> = ({
               <span aria-hidden="true">·</span>
               <span>Developed by Andrea Piredda</span>
               <span aria-hidden="true">·</span>
-              <span>6 Guide Complete</span>
+              <span>7 Guide Aggiornate</span>
               <span aria-hidden="true">·</span>
               <span>Simulatore Date Interattivo</span>
             </div>
@@ -426,21 +474,31 @@ export const GuideTab: React.FC<GuideTabProps> = ({
             </h1>
 
             <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
-              Tutte le istruzioni operative aggiornate: gestione della scheda Ordini e Login MEF/SPID, calcolo automatico delle date (Non pagate e Flusso 003), editor modelli HTML con segnaposto, automazione programmata su tutti i Comuni con Microsoft Outlook Desktop a 2 indirizzi, statistiche globali PDF/Excel e sincronizzazione Cloud/Drive.
+              Tutte le novità e istruzioni operative: Procedura Guidata iniziale ("Configura"), doppio account Google condiviso Casa/Ufficio sullo stesso Firebase (proprietario birredda@gmail.com + account di lavoro), invio Outlook esclusivamente con indirizzo aziendale, Google Drive multi-account, contatori/filtri rapidi in Ordini, calcolo date dinamiche e statistiche PDF.
             </p>
 
             {/* Search & Quick Jump */}
-            <div className="flex flex-col sm:flex-row gap-3 pt-1">
-              <div className="relative flex-1">
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1 flex-wrap">
+              <div className="relative flex-1 min-w-[220px]">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cerca una funzione (es. 003, 2019, Outlook, SPID, Drive, Statistiche, Ctrl+K)..."
+                  placeholder="Cerca (es. Configura, Firebase, Condiviso, Outlook, Drive, Lavorabili, 003)..."
                   className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                 />
               </div>
+              {onOpenSetupWizard && (
+                <button
+                  type="button"
+                  onClick={onOpenSetupWizard}
+                  className="px-4 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Configura (Wizard)</span>
+                </button>
+              )}
               {onOpenSecurityModal && (
                 <button
                   type="button"
@@ -458,7 +516,7 @@ export const GuideTab: React.FC<GuideTabProps> = ({
             <GuideFigure
               src={imgOrdini}
               alt="Panoramica del gestionale PCC Desk"
-              caption="PCC Desk (Developed by Andrea Piredda): ordini trimestrali, date dinamiche, Outlook Desktop e sync Drive/Cloud."
+              caption="PCC Desk (Developed by Andrea Piredda): Configurazione guidata, sync Casa/Ufficio su Firebase, Outlook solo lavoro e Drive multi-account."
               aspectClass="aspect-[16/9]"
             />
           </div>

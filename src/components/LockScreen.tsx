@@ -83,7 +83,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     try {
       const ok = await verifyAdminPassepartout(adminEmailInput, passepartoutInput, securityConfig);
       if (!ok) {
-        setErrorMsg('Credenziali Passpartout non valide per pires82@libero.it.');
+        setErrorMsg(`Credenziali Passpartout non valide per ${MASTER_ADMIN_EMAIL}.`);
         return;
       }
       setPassepartoutInput('');
@@ -280,7 +280,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                       type={showPassepartout ? 'text' : 'password'}
                       value={passepartoutInput}
                       onChange={(e) => setPassepartoutInput(e.target.value)}
-                      placeholder="Inserisci il Passpartout di pires82@libero.it..."
+                      placeholder={`Inserisci il Passpartout di ${MASTER_ADMIN_EMAIL}...`}
                       autoFocus
                       required
                       className="w-full pl-9 pr-10 py-2 text-sm border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600"

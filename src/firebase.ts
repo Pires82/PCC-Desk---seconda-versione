@@ -1,16 +1,61 @@
 import { initializeApp, getApps } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import defaultFirebaseConfig from '../firebase-applet-config.json';
 
 export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+export const CUSTOM_FIREBASE_STORAGE_KEY = 'omniadesk_custom_firebase_config_v1';
 
-const appConfig = firebaseConfig as typeof firebaseConfig & { firestoreDatabaseId?: string };
+export interface FirebaseRuntimeConfig {
+  projectId: string;
+  appId: string;
+  apiKey: string;
+  authDomain: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  measurementId?: string;
+  firestoreDatabaseId?: string;
+}
+
+export function loadCustomFirebaseConfig(): FirebaseRuntimeConfig | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = localStorage.getItem(CUSTOM_FIREBASE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<FirebaseRuntimeConfig>;
+    if (parsed.projectId && parsed.apiKey && parsed.authDomain && parsed.appId) {
+      return parsed as FirebaseRuntimeConfig;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCustomFirebaseConfig(cfg: FirebaseRuntimeConfig): void {
+  localStorage.setItem(CUSTOM_FIREBASE_STORAGE_KEY, JSON.stringify(cfg));
+}
+
+export function clearCustomFirebaseConfig(): void {
+  localStorage.removeItem(CUSTOM_FIREBASE_STORAGE_KEY);
+}
+
+const customOverride = loadCustomFirebaseConfig();
+const firebaseConfig: FirebaseRuntimeConfig =
+  customOverride || (defaultFirebaseConfig as FirebaseRuntimeConfig);
+
+export const ACTIVE_FIREBASE_INFO = {
+  projectId: firebaseConfig.projectId,
+  authDomain: firebaseConfig.authDomain,
+  firestoreDatabaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+  appId: firebaseConfig.appId,
+  isCustomOverride: Boolean(customOverride),
+};
+
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(
-  app,
-  appConfig.firestoreDatabaseId || 'ai-studio-omniadeskgestion-67f5b48d-82cc-4a87-879a-6aa72260dc83'
-);
+export const db = firebaseConfig.firestoreDatabaseId
+  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope(DRIVE_FILE_SCOPE);

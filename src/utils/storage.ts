@@ -13,10 +13,53 @@ const STORAGE_KEYS = {
   OUTLOOK_SENDER: 'omniadesk_outlook_sender_v4',
   M365_SENDER: 'omniadesk_m365_sender_v4',
   FILTER_PRESETS: 'omniadesk_filter_presets_v4',
+  SETUP_COMPLETED: 'omniadesk_setup_completed_v1',
+  SHARED_WORK_EMAIL: 'omniadesk_shared_work_email_v1',
+};
+
+export const loadSharedWorkEmail = (): string => {
+  try {
+    return (localStorage.getItem(STORAGE_KEYS.SHARED_WORK_EMAIL) || '').trim().toLowerCase();
+  } catch {
+    return '';
+  }
+};
+
+export const saveSharedWorkEmail = (email: string): void => {
+  try {
+    const norm = email.trim().toLowerCase();
+    if (norm) {
+      localStorage.setItem(STORAGE_KEYS.SHARED_WORK_EMAIL, norm);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.SHARED_WORK_EMAIL);
+    }
+  } catch (e) {
+    console.error('Failed to save shared work email', e);
+  }
+};
+
+export const loadSetupCompleted = (): boolean => {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.SETUP_COMPLETED) === 'true';
+  } catch {
+    return false;
+  }
+};
+
+export const saveSetupCompleted = (completed: boolean): void => {
+  try {
+    if (completed) {
+      localStorage.setItem(STORAGE_KEYS.SETUP_COMPLETED, 'true');
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.SETUP_COMPLETED);
+    }
+  } catch (e) {
+    console.error('Failed to save setup completed state', e);
+  }
 };
 
 export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
-  adminEmail: 'pires82@libero.it',
+  adminEmail: 'birredda@gmail.com',
   accessPasswordEnabled: false,
   isLocked: false,
 };
@@ -132,7 +175,12 @@ export const saveDriveTargets = (targets: DriveSyncTarget[]): void => {
 export const loadSecurityConfig = (): SecurityConfig => {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.SECURITY);
-    return data ? { ...DEFAULT_SECURITY_CONFIG, ...JSON.parse(data) } : DEFAULT_SECURITY_CONFIG;
+    if (!data) return DEFAULT_SECURITY_CONFIG;
+    const parsed = { ...DEFAULT_SECURITY_CONFIG, ...JSON.parse(data) } as SecurityConfig;
+    if (!parsed.adminEmail || parsed.adminEmail.trim().toLowerCase() === 'pires82@libero.it') {
+      parsed.adminEmail = DEFAULT_SECURITY_CONFIG.adminEmail;
+    }
+    return parsed;
   } catch (e) {
     console.error('Failed to load security config', e);
     return DEFAULT_SECURITY_CONFIG;

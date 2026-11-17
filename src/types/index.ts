@@ -342,7 +342,7 @@ export interface DriveSyncTarget {
 }
 
 export interface SecurityConfig {
-  adminEmail: string;             // pires82@libero.it
+  adminEmail: string;             // birredda@gmail.com
   accessPasswordEnabled: boolean;
   accessPasswordHash?: string;    // SHA-256 hash della password di accesso
   passepartoutHash?: string;      // SHA-256 hash del passpartout amministratore
@@ -351,5 +351,13 @@ export interface SecurityConfig {
   lockedAt?: string;
   updatedAt?: string;
   updatedBy?: string;
+}
+
+export interface WorkspaceContext {
+  workspaceUid: string;
+  isCollaborator: boolean;
+  ownerEmail: string;
+  sharedWorkEmail: string;
+  authorizedEmails: string[];
 }
 

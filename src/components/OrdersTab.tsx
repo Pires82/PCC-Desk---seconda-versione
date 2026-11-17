@@ -89,6 +89,7 @@ interface OrdersTabProps {
   ) => void;
   canUndo?: boolean;
   onUndo?: () => void;
+  openImportTrigger?: number;
 }
 
 export const OrdersTab: React.FC<OrdersTabProps> = ({
@@ -107,6 +108,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   onGenerateNewPeriod,
   canUndo = false,
   onUndo,
+  openImportTrigger = 0,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [materialFilter, setMaterialFilter] = useState<'all' | 'lavorabili' | 'mancante' | 'completo'>('all');
@@ -123,6 +125,12 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (openImportTrigger > 0) {
+      setIsImportModalOpen(true);
+    }
+  }, [openImportTrigger]);
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [accessToast, setAccessToast] = useState<{
@@ -1016,7 +1024,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         </div>
       </div>
 
-      {/* Interactive Filter Counters ("Enti foglio", "Lavorabili", "Materiale mancante", "Completati", ecc.) */}
+      {/* Interactive Filter Counters ("Enti foglio", "Lavorabili", "Mat. Mancante", "Completati", ecc.) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
         {/* 1. Enti foglio (Tutti) */}
         <button
@@ -1025,23 +1033,22 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
             setMaterialFilter('all');
             setRowStatusFilter('all');
           }}
-          className={`p-3 rounded-xl border text-left transition cursor-pointer shadow-2xs ${
+          className={`relative p-3 rounded-xl border text-center flex flex-col items-center justify-center transition cursor-pointer shadow-2xs ${
             materialFilter === 'all' && rowStatusFilter === 'all'
               ? 'bg-blue-50/90 border-blue-500 ring-2 ring-blue-500/30'
               : 'bg-white border-slate-200/90 hover:border-blue-300 hover:bg-slate-50/80'
           }`}
           title="Clicca per mostrare TUTTI gli enti nel foglio"
         >
-          <div className="text-[11px] text-slate-600 font-semibold flex items-center justify-between">
-            <span>Enti Foglio</span>
-            {materialFilter === 'all' && rowStatusFilter === 'all' && (
-              <span className="w-2 h-2 rounded-full bg-blue-600"></span>
-            )}
+          {materialFilter === 'all' && rowStatusFilter === 'all' && (
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-blue-600"></span>
+          )}
+          <div className="text-[11px] text-slate-600 font-semibold text-center">
+            Enti Foglio
           </div>
-          <div className="text-xl font-bold text-slate-900 mt-0.5 font-mono tabular-nums">
+          <div className="text-xl font-bold text-slate-900 mt-0.5 font-mono tabular-nums text-center">
             {totalInPeriod}
           </div>
-          <div className="text-[10px] text-blue-700 font-medium">Mostra tutti A-Z</div>
         </button>
 
         {/* 1b. Lavorabili (Materiale pronto per essere lavorato) */}
@@ -1051,23 +1058,22 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
             setMaterialFilter('lavorabili');
             setRowStatusFilter('all');
           }}
-          className={`p-3 rounded-xl border text-left transition cursor-pointer shadow-2xs ${
+          className={`relative p-3 rounded-xl border text-center flex flex-col items-center justify-center transition cursor-pointer shadow-2xs ${
             materialFilter === 'lavorabili'
               ? 'bg-emerald-50/90 border-emerald-500 ring-2 ring-emerald-500/30'
               : 'bg-white border-emerald-200 hover:border-emerald-400 hover:bg-emerald-50/40'
           }`}
           title="Clicca per mostrare SOLO gli enti LAVORABILI (materiale pronto e non completati/annullati)"
         >
-          <div className="text-[11px] text-emerald-900 font-bold flex items-center justify-between">
-            <span>Lavorabili</span>
-            {materialFilter === 'lavorabili' && (
-              <span className="w-2 h-2 rounded-full bg-emerald-600"></span>
-            )}
+          {materialFilter === 'lavorabili' && (
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-emerald-600"></span>
+          )}
+          <div className="text-[11px] text-emerald-900 font-bold text-center">
+            Lavorabili
           </div>
-          <div className="text-xl font-bold text-emerald-700 mt-0.5 font-mono tabular-nums">
+          <div className="text-xl font-bold text-emerald-700 mt-0.5 font-mono tabular-nums text-center">
             {lavorabiliCount}
           </div>
-          <div className="text-[10px] text-emerald-800 font-medium">Materiale pronto</div>
         </button>
 
         {/* 2. Materiale mancante */}
@@ -1077,127 +1083,122 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
             setMaterialFilter('mancante');
             setRowStatusFilter('all');
           }}
-          className={`p-3 rounded-xl border text-left transition cursor-pointer shadow-2xs ${
+          className={`relative p-3 rounded-xl border text-center flex flex-col items-center justify-center transition cursor-pointer shadow-2xs ${
             materialFilter === 'mancante'
               ? 'bg-amber-50/90 border-amber-500 ring-2 ring-amber-500/30'
               : 'bg-white border-amber-200 hover:border-amber-400 hover:bg-amber-50/40'
           }`}
           title="Clicca per mostrare SOLO gli enti con MATERIALE MANCANTE"
         >
-          <div className="text-[11px] text-amber-900 font-bold flex items-center justify-between">
-            <span>Mat. Mancante</span>
-            {materialFilter === 'mancante' && (
-              <span className="w-2 h-2 rounded-full bg-amber-600"></span>
-            )}
+          {materialFilter === 'mancante' && (
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-amber-600"></span>
+          )}
+          <div className="text-[11px] text-amber-900 font-bold text-center">
+            Mat. Mancante
           </div>
-          <div className="text-xl font-bold text-amber-600 mt-0.5 font-mono tabular-nums">
+          <div className="text-xl font-bold text-amber-600 mt-0.5 font-mono tabular-nums text-center">
             {missingInPeriod}
           </div>
-          <div className="text-[10px] text-amber-800/80 font-medium">Almeno 1 "No"</div>
         </button>
 
-        {/* 3. Completati (Verde ✓) */}
+        {/* 3. Completati */}
         <button
           type="button"
           onClick={() => {
             setRowStatusFilter('completati');
             setMaterialFilter('all');
           }}
-          className={`p-3 rounded-xl border text-left transition cursor-pointer shadow-2xs ${
+          className={`relative p-3 rounded-xl border text-center flex flex-col items-center justify-center transition cursor-pointer shadow-2xs ${
             rowStatusFilter === 'completati'
               ? 'bg-emerald-50/90 border-emerald-500 ring-2 ring-emerald-500/30'
               : 'bg-white border-emerald-200 hover:border-emerald-400 hover:bg-emerald-50/40'
           }`}
-          title="Clicca per mostrare SOLO gli enti COMPLETATI (Verde ✓)"
+          title="Clicca per mostrare SOLO gli enti COMPLETATI"
         >
-          <div className="text-[11px] text-emerald-900 font-bold flex items-center justify-between">
-            <span>Completati ✓</span>
-            {rowStatusFilter === 'completati' && (
-              <span className="w-2 h-2 rounded-full bg-emerald-600"></span>
-            )}
+          {rowStatusFilter === 'completati' && (
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-emerald-600"></span>
+          )}
+          <div className="text-[11px] text-emerald-900 font-bold text-center">
+            Completati
           </div>
-          <div className="text-xl font-bold text-emerald-600 mt-0.5 font-mono tabular-nums">
+          <div className="text-xl font-bold text-emerald-600 mt-0.5 font-mono tabular-nums text-center">
             {completedRows}
           </div>
-          <div className="text-[10px] text-emerald-800/80 font-medium">Tutta riga verde</div>
         </button>
 
-        {/* 4. In Lavorazione (L) */}
+        {/* 4. In Lavorazione */}
         <button
           type="button"
           onClick={() => {
             setRowStatusFilter('inlavorazione');
             setMaterialFilter('all');
           }}
-          className={`p-3 rounded-xl border text-left transition cursor-pointer shadow-2xs ${
+          className={`relative p-3 rounded-xl border text-center flex flex-col items-center justify-center transition cursor-pointer shadow-2xs ${
             rowStatusFilter === 'inlavorazione'
               ? 'bg-emerald-50/90 border-emerald-600 ring-2 ring-emerald-600/30'
               : 'bg-white border-slate-200/90 hover:border-emerald-400 hover:bg-emerald-50/30'
           }`}
-          title="Clicca per mostrare SOLO gli enti IN LAVORAZIONE (L)"
+          title="Clicca per mostrare SOLO gli enti IN LAVORAZIONE"
         >
-          <div className="text-[11px] text-emerald-950 font-bold flex items-center justify-between">
-            <span>In Lavorazione L</span>
-            {rowStatusFilter === 'inlavorazione' && (
-              <span className="w-2 h-2 rounded-full bg-emerald-600"></span>
-            )}
+          {rowStatusFilter === 'inlavorazione' && (
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-emerald-600"></span>
+          )}
+          <div className="text-[11px] text-emerald-950 font-bold text-center">
+            In Lavorazione
           </div>
-          <div className="text-xl font-bold text-emerald-700 mt-0.5 font-mono tabular-nums">
+          <div className="text-xl font-bold text-emerald-700 mt-0.5 font-mono tabular-nums text-center">
             {inLavorazioneRows}
           </div>
-          <div className="text-[10px] text-emerald-800 font-medium">Sola cella verde</div>
         </button>
 
-        {/* 5. In Attesa Ordine (Blu W) */}
+        {/* 5. In Attesa Ordine */}
         <button
           type="button"
           onClick={() => {
             setRowStatusFilter('in_attesa');
             setMaterialFilter('all');
           }}
-          className={`p-3 rounded-xl border text-left transition cursor-pointer shadow-2xs ${
+          className={`relative p-3 rounded-xl border text-center flex flex-col items-center justify-center transition cursor-pointer shadow-2xs ${
             rowStatusFilter === 'in_attesa'
               ? 'bg-blue-50/90 border-blue-500 ring-2 ring-blue-500/30'
               : 'bg-white border-blue-200 hover:border-blue-400 hover:bg-blue-50/40'
           }`}
-          title="Clicca per mostrare SOLO gli enti IN ATTESA ORDINE (Blu W)"
+          title="Clicca per mostrare SOLO gli enti IN ATTESA ORDINE"
         >
-          <div className="text-[11px] text-blue-900 font-bold flex items-center justify-between">
-            <span>In Attesa Ordine W</span>
-            {rowStatusFilter === 'in_attesa' && (
-              <span className="w-2 h-2 rounded-full bg-blue-600"></span>
-            )}
+          {rowStatusFilter === 'in_attesa' && (
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-blue-600"></span>
+          )}
+          <div className="text-[11px] text-blue-900 font-bold text-center">
+            In Attesa Ordine
           </div>
-          <div className="text-xl font-bold text-blue-600 mt-0.5 font-mono tabular-nums">
+          <div className="text-xl font-bold text-blue-600 mt-0.5 font-mono tabular-nums text-center">
             {inAttesaRows}
           </div>
-          <div className="text-[10px] text-blue-800/80 font-medium">Tutta riga blu</div>
         </button>
 
-        {/* 6. Annullati (Rosso ✕) */}
+        {/* 6. Annullati */}
         <button
           type="button"
           onClick={() => {
             setRowStatusFilter('annullati');
             setMaterialFilter('all');
           }}
-          className={`p-3 rounded-xl border text-left transition cursor-pointer shadow-2xs ${
+          className={`relative p-3 rounded-xl border text-center flex flex-col items-center justify-center transition cursor-pointer shadow-2xs ${
             rowStatusFilter === 'annullati'
               ? 'bg-rose-50/90 border-rose-500 ring-2 ring-rose-500/30'
               : 'bg-white border-rose-200 hover:border-rose-400 hover:bg-rose-50/40'
           }`}
-          title="Clicca per mostrare SOLO gli ordini ANNULLATI (Rosso ✕)"
+          title="Clicca per mostrare SOLO gli ordini ANNULLATI"
         >
-          <div className="text-[11px] text-rose-900 font-bold flex items-center justify-between">
-            <span>Annullati ✕</span>
-            {rowStatusFilter === 'annullati' && (
-              <span className="w-2 h-2 rounded-full bg-rose-600"></span>
-            )}
+          {rowStatusFilter === 'annullati' && (
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-rose-600"></span>
+          )}
+          <div className="text-[11px] text-rose-900 font-bold text-center">
+            Annullati
           </div>
-          <div className="text-xl font-bold text-rose-600 mt-0.5 font-mono tabular-nums">
+          <div className="text-xl font-bold text-rose-600 mt-0.5 font-mono tabular-nums text-center">
             {cancelledRows}
           </div>
-          <div className="text-[10px] text-rose-800/80 font-medium">Tutta riga rossa</div>
         </button>
       </div>
 
