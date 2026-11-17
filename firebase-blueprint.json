@@ -262,6 +262,15 @@
           "type": "array",
           "description": "Diario cronologico delle modifiche e attività sull'ente"
         },
+        "cestinato": {
+          "type": "boolean",
+          "description": "Se true, l'ordine è stato spostato nel Cestino e può essere ripristinato"
+        },
+        "cestinatoAt": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Timestamp ISO di spostamento nel Cestino"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

@@ -1,7 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Order,
-  OrderStatus,
   Trimestre,
   TRIMESTRI,
   TipoCredenziali,
@@ -21,7 +20,22 @@ import {
   COMMON_GESTIONALI,
 } from '../utils/emailRenderer';
 import { inferPeriodFromOrderDate } from '../utils/rolloverEngine';
-import { X, Check, Plus, Trash2, Shield, User, Mail, Phone, GripVertical, Euro, Calendar } from 'lucide-react';
+import {
+  X,
+  Check,
+  Plus,
+  Trash2,
+  Shield,
+  User,
+  Mail,
+  Phone,
+  GripVertical,
+  Euro,
+  Calendar,
+  History,
+  Search,
+  RotateCcw,
+} from 'lucide-react';
 
 interface OrderModalProps {
   isOpen: boolean;
@@ -30,6 +44,28 @@ interface OrderModalProps {
   initialOrder?: Order | null;
   currentYear?: number;
   currentQuarter?: Trimestre;
+  allOrders?: Order[];
+}
+
+const QUARTER_SORT_RANK: Record<Trimestre, number> = {
+  T1_APRILE: 1,
+  T2_LUGLIO: 2,
+  T3_OTTOBRE: 3,
+  T4_GENNAIO: 4,
+};
+
+interface HistoricalComuneProfile {
+  key: string;
+  nomeComune: string;
+  latestOrder: Order;
+  sourceYear: number;
+  sourceQuarterLabel: string;
+  credenziali: Order['credenziali'];
+  referenti: ReferenteItem[];
+  emails: string[];
+  telefoni: TelefonoItem[];
+  gestionale: string;
+  meseAcquisto?: string;
 }
 
 const SPID_PROVIDERS: SpidProvider[] = [
@@ -52,6 +88,7 @@ export const OrderModal: React.FC<OrderModalProps> = ({
   initialOrder,
   currentYear = 2026,
   currentQuarter = 'T1_APRILE',
+  allOrders = [],
 }) => {
   const [nomeComune, setNomeComune] = useState('');
   const [anniAllineare, setAnniAllineare] = useState('2026 - 2028');
@@ -115,6 +152,177 @@ export const OrderModal: React.FC<OrderModalProps> = ({
   const [meseAcquisto, setMeseAcquisto] = useState('Aprile');
   const [note, setNote] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [historySearch, setHistorySearch] = useState('');
+  const [recoveredBanner, setRecoveredBanner] = useState<{
+    nomeComune: string;
+    sourceYear: number;
+    sourceQuarterLabel: string;
+    hasPassword: boolean;
+  } | null>(null);
+
+  const historicalComuni = useMemo<HistoricalComuneProfile[]>(() => {
+    const grouped = new Map<string, Order[]>();
+    for (const o of allOrders) {
+      if (o.cestinato) continue;
+      if (initialOrder && o.id === initialOrder.id) continue;
+      const cleanName = cleanComuneName(o.nomeComune);
+      if (!cleanName) continue;
+      const key = cleanName.toLowerCase();
+      const arr = grouped.get(key) || [];
+      arr.push(o);
+      grouped.set(key, arr);
+    }
+
+    const profiles: HistoricalComuneProfile[] = [];
+    grouped.forEach((list, key) => {
+      const sorted = [...list].sort((a, b) => {
+        const yearDiff = (b.annoCompetenza || 0) - (a.annoCompetenza || 0);
+        if (yearDiff !== 0) return yearDiff;
+        const qDiff =
+          (QUARTER_SORT_RANK[b.trimestre] || 0) - (QUARTER_SORT_RANK[a.trimestre] || 0);
+        if (qDiff !== 0) return qDiff;
+        return (b.dataInserimento || '').localeCompare(a.dataInserimento || '');
+      });
+
+      const latest = sorted[0];
+      const latestCred = latest.credenziali || { tipo: 'MEF', nomeUtente: '', password: '' };
+      const bestCredOrder =
+        sorted.find(
+          (o) =>
+            Boolean(o.credenziali?.password?.trim()) &&
+            Boolean(o.credenziali?.nomeUtente?.trim())
+        ) ||
+        sorted.find((o) => Boolean(o.credenziali?.password?.trim())) ||
+        sorted.find((o) => Boolean(o.credenziali?.nomeUtente?.trim())) ||
+        latest;
+
+      const credenziali: Order['credenziali'] =
+        latestCred.password?.trim() && latestCred.nomeUtente?.trim()
+          ? { ...latestCred }
+          : {
+              ...(bestCredOrder.credenziali || latestCred),
+              tipo: latestCred.tipo || bestCredOrder.credenziali?.tipo || 'MEF',
+              nomeUtente:
+                latestCred.nomeUtente?.trim() || bestCredOrder.credenziali?.nomeUtente || '',
+              password:
+                latestCred.password?.trim() || bestCredOrder.credenziali?.password || '',
+            };
+
+      const bestReferenti =
+        sorted.find(
+          (o) =>
+            o.referenti &&
+            o.referenti.some((r) => r.nome.trim() && r.nome.trim() !== 'Ufficio Tributi')
+        )?.referenti ||
+        sorted.find((o) => o.referenti && o.referenti.some((r) => r.nome.trim()))?.referenti ||
+        [];
+
+      const bestEmails =
+        sorted.find(
+          (o) =>
+            o.emails &&
+            o.emails.some((em) => em.trim() && em.trim() !== 'tributi@comune.ente.it')
+        )?.emails ||
+        sorted.find((o) => o.emails && o.emails.some((em) => em.trim()))?.emails ||
+        [];
+
+      const bestTelefoni =
+        sorted.find((o) => o.telefoni && o.telefoni.some((t) => t.numero.trim()))?.telefoni || [];
+
+      const bestGestionale =
+        sorted.find((o) => Boolean(o.gestionale?.trim()))?.gestionale?.trim() || '';
+
+      const bestMeseAcquisto =
+        sorted.find((o) => Boolean(o.meseAcquisto?.trim()))?.meseAcquisto || undefined;
+
+      const qLabel =
+        TRIMESTRI.find((t) => t.id === latest.trimestre)?.nome || latest.trimestre;
+
+      profiles.push({
+        key,
+        nomeComune: cleanComuneName(latest.nomeComune),
+        latestOrder: latest,
+        sourceYear: latest.annoCompetenza,
+        sourceQuarterLabel: qLabel,
+        credenziali,
+        referenti: bestReferenti.filter((r) => r.nome.trim()),
+        emails: bestEmails.filter((em) => em.trim()),
+        telefoni: bestTelefoni.filter((t) => t.numero.trim()),
+        gestionale: bestGestionale,
+        meseAcquisto: bestMeseAcquisto,
+      });
+    });
+
+    return profiles.sort((a, b) =>
+      a.nomeComune.localeCompare(b.nomeComune, 'it', { sensitivity: 'base' })
+    );
+  }, [allOrders, initialOrder]);
+
+  const filteredHistoricalComuni = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return historicalComuni;
+    return historicalComuni.filter(
+      (p) =>
+        p.nomeComune.toLowerCase().includes(q) ||
+        String(p.sourceYear).includes(q) ||
+        (p.gestionale || '').toLowerCase().includes(q)
+    );
+  }, [historicalComuni, historySearch]);
+
+  const matchedByTypedName = useMemo(() => {
+    if (initialOrder) return null;
+    const typed = cleanComuneName(nomeComune).trim().toLowerCase();
+    if (typed.length < 2) return null;
+    return historicalComuni.find((p) => p.key === typed) || null;
+  }, [initialOrder, nomeComune, historicalComuni]);
+
+  const applyHistoricalProfile = (profile: HistoricalComuneProfile) => {
+    setNomeComune(profile.nomeComune);
+    setTipoCredenziali(profile.credenziali.tipo === 'SPID' ? 'SPID' : 'MEF');
+    setNomeUtente(profile.credenziali.nomeUtente || '');
+    setPassword(profile.credenziali.password || '');
+    if (profile.credenziali.spidProvider) {
+      setSpidProvider(profile.credenziali.spidProvider);
+    }
+    setSpidTelefonoOtp(profile.credenziali.spidTelefonoOtp || '');
+    setSpidNote(profile.credenziali.spidNote || '');
+
+    setReferenti(
+      profile.referenti.length > 0
+        ? profile.referenti.map((r, idx) => ({
+            id: r.id || `REF-${Date.now()}-${idx}`,
+            nome: r.nome,
+            ruolo: r.ruolo || '',
+          }))
+        : [{ id: '1', nome: '', ruolo: 'Responsabile Tributi' }]
+    );
+
+    setEmails(profile.emails.length > 0 ? [...profile.emails] : ['']);
+    setTelefoni(
+      profile.telefoni.length > 0
+        ? profile.telefoni.map((t, idx) => ({
+            id: t.id || `TEL-${Date.now()}-${idx}`,
+            numero: t.numero,
+            intestatario: t.intestatario || '',
+          }))
+        : [{ id: '1', numero: '', intestatario: '' }]
+    );
+
+    if (profile.gestionale) {
+      setGestionale(profile.gestionale);
+    }
+    if (profile.meseAcquisto) {
+      setMeseAcquisto(profile.meseAcquisto);
+    }
+
+    setErrorMessage(null);
+    setRecoveredBanner({
+      nomeComune: profile.nomeComune,
+      sourceYear: profile.sourceYear,
+      sourceQuarterLabel: profile.sourceQuarterLabel,
+      hasPassword: Boolean(profile.credenziali.password?.trim()),
+    });
+  };
 
   useEffect(() => {
     if (initialOrder) {
@@ -239,8 +447,17 @@ export const OrderModal: React.FC<OrderModalProps> = ({
       setMeseAcquisto('Aprile');
       setNote('');
       setErrorMessage(null);
+      setHistorySearch('');
+      setRecoveredBanner(null);
     }
   }, [initialOrder, isOpen, currentYear, currentQuarter]);
+
+  useEffect(() => {
+    if (isOpen && initialOrder) {
+      setHistorySearch('');
+      setRecoveredBanner(null);
+    }
+  }, [isOpen, initialOrder]);
 
   if (!isOpen) return null;
 
@@ -475,6 +692,88 @@ export const OrderModal: React.FC<OrderModalProps> = ({
 
         {/* Modal Form Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-6 overflow-y-auto flex-1 text-xs">
+          {/* Recupera Anagrafiche + Password da Anni Precedenti (solo su Nuovo Ordine) */}
+          {!initialOrder && historicalComuni.length > 0 && (
+            <div className="p-3.5 bg-indigo-50/80 border border-indigo-200 rounded-xl space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                    <History className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="font-bold text-indigo-950 text-xs">
+                      Cliente già gestito in passato? Recupera Anagrafiche + Password
+                    </div>
+                    <div className="text-[11px] text-indigo-700">
+                      Importa automaticamente credenziali (MEF/SPID), password, referenti, email, telefoni e gestionale dall&apos;ultimo anno elaborato.
+                    </div>
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-white text-indigo-800 border border-indigo-200">
+                  {historicalComuni.length} Comuni in storico
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                <div className="relative">
+                  <Search className="absolute left-2.5 top-2 w-3.5 h-3.5 text-indigo-400" />
+                  <input
+                    type="text"
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    placeholder="Filtra Comune o anno (es. Desio, 2024)..."
+                    className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-white border border-indigo-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                  />
+                </div>
+
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const selected = historicalComuni.find((p) => p.key === e.target.value);
+                    if (selected) applyHistoricalProfile(selected);
+                  }}
+                  className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white border border-indigo-300 rounded-lg text-slate-800 cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                >
+                  <option value="">
+                    -- Seleziona Comune per recuperare dati ({filteredHistoricalComuni.length}) --
+                  </option>
+                  {filteredHistoricalComuni.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.nomeComune} · Ultimo: {p.sourceYear} ({p.sourceQuarterLabel})
+                      {p.credenziali.password ? ' · Pass ✓' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
+          {/* Confirmation Banner when historical profile was loaded */}
+          {recoveredBanner && (
+            <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl flex items-center justify-between gap-3 text-xs text-emerald-950">
+              <div className="flex items-center gap-2">
+                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  Dati recuperati per <strong>{recoveredBanner.nomeComune}</strong> dall&apos;elaborazione{' '}
+                  <strong>
+                    {recoveredBanner.sourceYear} ({recoveredBanner.sourceQuarterLabel})
+                  </strong>
+                  {recoveredBanner.hasPassword
+                    ? ' (anagrafiche + credenziali e password inclusi).'
+                    : ' (anagrafiche e contatti caricati).'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecoveredBanner(null)}
+                className="text-emerald-700 hover:text-emerald-950 p-1 rounded cursor-pointer"
+                title="Chiudi avviso"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Sezione 1: Ente & Servizi Acquistati */}
           <div className="space-y-3">
             <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] border-b border-slate-200 pb-1">
@@ -496,6 +795,26 @@ export const OrderModal: React.FC<OrderModalProps> = ({
                   }}
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-bold"
                 />
+
+                {matchedByTypedName &&
+                  recoveredBanner?.nomeComune.toLowerCase() !== matchedByTypedName.key && (
+                    <div className="mt-2 p-2.5 bg-indigo-50 border border-indigo-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-indigo-950">
+                        Trovato storico per <strong>{matchedByTypedName.nomeComune}</strong> ·
+                        Ultimo anno: <strong>{matchedByTypedName.sourceYear}</strong> (
+                        {matchedByTypedName.sourceQuarterLabel})
+                        {matchedByTypedName.credenziali.password ? ' · Password salvata ✓' : ''}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => applyHistoricalProfile(matchedByTypedName)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-[11px] font-bold transition cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Recupera Anagrafiche + Password</span>
+                      </button>
+                    </div>
+                  )}
               </div>
 
               <div>

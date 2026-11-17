@@ -58,11 +58,11 @@ export const db = firebaseConfig.firestoreDatabaseId
   : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
-googleProvider.addScope(DRIVE_FILE_SCOPE);
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 // In-memory ONLY cache for Google Drive OAuth access tokens (never saved to localStorage/sessionStorage)
 const driveTokensInMemory = new Map<string, string>();
+let drivePopupInFlight = false;
 
 export function setDriveAccessTokenInMemory(email: string, token: string): void {
   if (!email || !token) return;
@@ -93,31 +93,49 @@ export async function connectGoogleDriveAccountPopup(): Promise<{
   displayName?: string;
   accessToken: string;
 }> {
-  const secondaryAppName = 'omniadesk-drive-connector';
-  const secondaryApp =
-    getApps().find((a) => a.name === secondaryAppName) ||
-    initializeApp(firebaseConfig, secondaryAppName);
-  const secondaryAuth = getAuth(secondaryApp);
-
-  const driveProvider = new GoogleAuthProvider();
-  driveProvider.addScope(DRIVE_FILE_SCOPE);
-  driveProvider.setCustomParameters({ prompt: 'select_account' });
-
-  const result = await signInWithPopup(secondaryAuth, driveProvider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  const accessToken = credential?.accessToken;
-  const email = result.user.email;
-  const displayName = result.user.displayName || undefined;
-
-  // Immediately clear secondary auth state while keeping the OAuth access token strictly in memory
-  await signOut(secondaryAuth).catch(() => {});
-
-  if (!accessToken || !email) {
-    throw new Error('Token Google Drive non ottenuto dal provider Google.');
+  if (drivePopupInFlight) {
+    throw new Error('C’è già una finestra di accesso Google Drive aperta.');
   }
+  drivePopupInFlight = true;
 
-  setDriveAccessTokenInMemory(email, accessToken);
-  return { email, displayName, accessToken };
+  try {
+    const secondaryAppName = 'omniadesk-drive-connector';
+    const secondaryApp =
+      getApps().find((a) => a.name === secondaryAppName) ||
+      initializeApp(firebaseConfig, secondaryAppName);
+    const secondaryAuth = getAuth(secondaryApp);
+
+    const driveProvider = new GoogleAuthProvider();
+    driveProvider.addScope(DRIVE_FILE_SCOPE);
+    driveProvider.setCustomParameters({ prompt: 'select_account' });
+
+    const result = await signInWithPopup(secondaryAuth, driveProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const accessToken = credential?.accessToken;
+    const email = result.user.email;
+    const displayName = result.user.displayName || undefined;
+
+    // Immediately clear secondary auth state while keeping the OAuth access token strictly in memory
+    await signOut(secondaryAuth).catch(() => {});
+
+    if (!accessToken || !email) {
+      throw new Error('Token Google Drive non ottenuto dal provider Google.');
+    }
+
+    setDriveAccessTokenInMemory(email, accessToken);
+    return { email, displayName, accessToken };
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Collegamento Google Drive annullato dall’utente.');
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error('Popup bloccato dal browser: consenti i popup per collegare Google Drive.');
+    }
+    throw err;
+  } finally {
+    drivePopupInFlight = false;
+  }
 }
 
 export enum OperationType {

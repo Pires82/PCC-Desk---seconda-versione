@@ -198,6 +198,10 @@ export interface Order {
 
   // Diario cronologico di tutte le modifiche e attività sull'ente
   storicoModifiche?: DiaryEntry[];
+
+  // Cestino (soft-delete sincronizzato tra dispositivi)
+  cestinato?: boolean;
+  cestinatoAt?: string;
 }
 
 export type TemplateCategoria =

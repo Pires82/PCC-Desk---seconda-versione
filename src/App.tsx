@@ -1,9 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, GoogleAuthProvider, User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
   auth,
   googleProvider,
-  setDriveAccessTokenInMemory,
   clearAllDriveAccessTokensFromMemory,
   connectGoogleDriveAccountPopup,
   getDriveAccessTokenFromMemory,
@@ -22,6 +21,8 @@ import {
   subscribeGlobalLock,
   upsertOrderInCloud,
   batchSyncImportedOrdersInCloud,
+  batchDeleteOrdersInCloud,
+  batchSetTrashStateInCloud,
   deleteOrderInCloud,
   upsertTemplateInCloud,
   deleteTemplateInCloud,
@@ -145,7 +146,7 @@ export default function App() {
   const [undoStack, setUndoStack] = useState<Order[][]>([]);
 
   // Period management states (Current Year and Current Quarter)
-  const [currentYear, setCurrentYear] = useState<number>(2026);
+  const [currentYear, setCurrentYear] = useState<number>(() => new Date().getFullYear());
   const [currentQuarter, setCurrentQuarter] = useState<Trimestre>('T1_APRILE');
   const [periodNotification, setPeriodNotification] = useState<{ message: string; sub?: string } | null>(null);
 
@@ -184,8 +185,17 @@ export default function App() {
   const [isSetupWizardOpen, setIsSetupWizardOpen] = useState<boolean>(() => !loadSetupCompleted());
   const [openImportTrigger, setOpenImportTrigger] = useState(0);
 
+  const activeOrders = useMemo(() => orders.filter((o) => !o.cestinato), [orders]);
+  const trashedOrders = useMemo(
+    () =>
+      orders
+        .filter((o) => Boolean(o.cestinato))
+        .sort((a, b) => (b.cestinatoAt || '').localeCompare(a.cestinatoAt || '')),
+    [orders]
+  );
+
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
-  const detailOrder = orders.find((o) => o.id === detailOrderId) || null;
+  const detailOrder = activeOrders.find((o) => o.id === detailOrderId) || null;
 
   // Sync to local storage (offline/local backup)
   useEffect(() => {
@@ -499,27 +509,51 @@ export default function App() {
     }
   };
 
+  const isSigningInRef = useRef(false);
+
   const handleCloudSignIn = async () => {
+    if (isSigningInRef.current) return;
+    isSigningInRef.current = true;
     setCloudStatus('connecting');
     try {
-      const res = await signInWithPopup(auth, googleProvider);
-      const cred = GoogleAuthProvider.credentialFromResult(res);
-      if (cred?.accessToken && res.user.email) {
-        setDriveAccessTokenInMemory(res.user.email, cred.accessToken);
-      }
+      await signInWithPopup(auth, googleProvider);
       setPeriodNotification({
         message: 'Sincronizzazione Cloud attivata!',
         sub: 'Tutti i dati ora si sincronizzano in tempo reale tra Casa e Ufficio.',
       });
       setTimeout(() => setPeriodNotification(null), 5000);
     } catch (err) {
-      console.error('Google Sign-In error:', err);
-      setCloudStatus('error');
-      setPeriodNotification({
-        message: 'Accesso Google annullato o bloccato',
-        sub: 'Consenti i popup per accedere con il tuo account Google e sincronizzare.',
-      });
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setCloudStatus(cloudUser ? 'synced' : 'local');
+        setPeriodNotification({
+          message: 'Accesso Google annullato',
+          sub: 'Hai chiuso la finestra prima di completare il login. Riprova quando vuoi.',
+        });
+      } else if (code === 'auth/popup-blocked') {
+        setCloudStatus(cloudUser ? 'synced' : 'local');
+        setPeriodNotification({
+          message: 'Finestra popup bloccata dal browser',
+          sub: 'Consenti i popup nella barra degli indirizzi del browser per accedere con Google.',
+        });
+      } else if (code === 'auth/unauthorized-domain') {
+        console.warn('Google Sign-In unauthorized domain:', window.location.hostname);
+        setCloudStatus('error');
+        setPeriodNotification({
+          message: 'Dominio non autorizzato in Firebase',
+          sub: `Aggiungi "${window.location.hostname}" nei domini autorizzati di Firebase Auth.`,
+        });
+      } else {
+        console.warn('Google Sign-In failed:', code || err);
+        setCloudStatus('error');
+        setPeriodNotification({
+          message: 'Accesso Google non riuscito',
+          sub: 'Verifica la connessione o consenti i popup e riprova.',
+        });
+      }
       setTimeout(() => setPeriodNotification(null), 5000);
+    } finally {
+      isSigningInRef.current = false;
     }
   };
 
@@ -645,7 +679,7 @@ export default function App() {
       try {
         const res = await syncWorkbookToGoogleDriveAccount({
           target,
-          orders,
+          orders: activeOrders,
           currentYear,
         });
         markTargetOverwriteConfirmed(target.id);
@@ -668,7 +702,7 @@ export default function App() {
         setIsSyncingDrive(false);
       }
     },
-    [orders, currentYear, persistDriveTarget]
+    [activeOrders, currentYear, persistDriveTarget]
   );
 
   const handleConnectDriveAccount = async () => {
@@ -717,7 +751,7 @@ export default function App() {
 
   const handleAddLocalPlatformHandle = async () => {
     const picked = await pickLocalPlatformExcelFile(`PCCDesk_Lavorazioni_${currentYear}.xlsx`);
-    const syncedAt = await writeWorkbookToLocalHandle(picked.handle, orders, currentYear);
+    const syncedAt = await writeWorkbookToLocalHandle(picked.handle, activeOrders, currentYear);
     setLocalHandles((prev) => [...prev, { ...picked, lastSyncedAt: syncedAt }]);
   };
 
@@ -725,12 +759,12 @@ export default function App() {
     async (idx: number) => {
       const target = localHandles[idx];
       if (!target) return;
-      const syncedAt = await writeWorkbookToLocalHandle(target.handle, orders, currentYear);
+      const syncedAt = await writeWorkbookToLocalHandle(target.handle, activeOrders, currentYear);
       setLocalHandles((prev) =>
         prev.map((h, i) => (i === idx ? { ...h, lastSyncedAt: syncedAt } : h))
       );
     },
-    [localHandles, orders, currentYear]
+    [localHandles, activeOrders, currentYear]
   );
 
   const handleRemoveLocalHandle = (idx: number) => {
@@ -904,11 +938,118 @@ export default function App() {
   };
 
   const handleDeleteOrder = (orderId: string) => {
+    const target = orders.find((o) => o.id === orderId);
+    if (!target) return;
+    const nowIso = new Date().toISOString();
     pushUndoSnapshot(orders);
-    setOrders((prev) => prev.filter((o) => o.id !== orderId));
+    const trashedTarget: Order = { ...target, cestinato: true, cestinatoAt: nowIso };
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? trashedTarget : o)));
     if (cloudUser && activeWorkspaceUid) {
-      deleteOrderInCloud(activeWorkspaceUid, orderId).catch(console.error);
+      batchSetTrashStateInCloud(
+        activeWorkspaceUid,
+        [trashedTarget],
+        cloudOrderIdsRef.current,
+        true,
+        nowIso,
+        activeAuthorizedEmails
+      ).catch(console.error);
     }
+    setPeriodNotification({
+      message: `${cleanComuneName(target.nomeComune) || '1 ente'} spostato nel Cestino`,
+      sub: 'Puoi ripristinarlo in qualsiasi momento dal pulsante "Cestino".',
+    });
+    setTimeout(() => setPeriodNotification(null), 5000);
+  };
+
+  const handleDeleteMultipleOrders = (orderIds: string[]) => {
+    if (!orderIds || orderIds.length === 0) return;
+    const idSet = new Set(orderIds);
+    const targets = orders.filter((o) => idSet.has(o.id) && !o.cestinato);
+    if (targets.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    pushUndoSnapshot(orders);
+    const trashedTargets = targets.map((o) => ({ ...o, cestinato: true, cestinatoAt: nowIso }));
+    setOrders((prev) =>
+      prev.map((o) => (idSet.has(o.id) ? { ...o, cestinato: true, cestinatoAt: nowIso } : o))
+    );
+    if (cloudUser && activeWorkspaceUid) {
+      batchSetTrashStateInCloud(
+        activeWorkspaceUid,
+        trashedTargets,
+        cloudOrderIdsRef.current,
+        true,
+        nowIso,
+        activeAuthorizedEmails
+      ).catch(console.error);
+    }
+
+    setPeriodNotification({
+      message:
+        targets.length === 1
+          ? '1 ente spostato nel Cestino'
+          : `${targets.length} enti spostati nel Cestino`,
+      sub: 'Puoi ripristinarli dal pulsante "Cestino" oppure usare "Annulla (Ctrl+Z)".',
+    });
+    setTimeout(() => setPeriodNotification(null), 5000);
+  };
+
+  const handleRestoreFromTrash = (orderIds: string[]) => {
+    if (!orderIds || orderIds.length === 0) return;
+    const idSet = new Set(orderIds);
+    const targets = orders.filter((o) => idSet.has(o.id) && o.cestinato);
+    if (targets.length === 0) return;
+
+    pushUndoSnapshot(orders);
+    const restoredTargets = targets.map((o) => ({
+      ...o,
+      cestinato: false,
+      cestinatoAt: undefined,
+    }));
+    setOrders((prev) =>
+      prev.map((o) => (idSet.has(o.id) ? { ...o, cestinato: false, cestinatoAt: undefined } : o))
+    );
+    if (cloudUser && activeWorkspaceUid) {
+      batchSetTrashStateInCloud(
+        activeWorkspaceUid,
+        restoredTargets,
+        cloudOrderIdsRef.current,
+        false,
+        '',
+        activeAuthorizedEmails
+      ).catch(console.error);
+    }
+
+    setPeriodNotification({
+      message:
+        targets.length === 1
+          ? `${cleanComuneName(targets[0].nomeComune) || '1 ente'} ripristinato dal Cestino`
+          : `${targets.length} enti ripristinati dal Cestino`,
+      sub: 'Le voci sono tornate nei rispettivi anni e trimestri originali.',
+    });
+    setTimeout(() => setPeriodNotification(null), 5000);
+  };
+
+  const handlePermanentDeleteFromTrash = (orderIds: string[]) => {
+    if (!orderIds || orderIds.length === 0) return;
+    const idSet = new Set(orderIds);
+    const actualCount = orders.filter((o) => idSet.has(o.id)).length;
+    if (actualCount === 0) return;
+
+    pushUndoSnapshot(orders);
+    setOrders((prev) => prev.filter((o) => !idSet.has(o.id)));
+    if (cloudUser && activeWorkspaceUid) {
+      batchDeleteOrdersInCloud(activeWorkspaceUid, orderIds).catch(console.error);
+    }
+
+    setPeriodNotification({
+      message:
+        actualCount === 1
+          ? '1 ente eliminato definitivamente'
+          : `${actualCount} enti eliminati definitivamente dal Cestino`,
+      sub: cloudUser ? 'Rimosso anche dal database Cloud.' : undefined,
+    });
+    setTimeout(() => setPeriodNotification(null), 5000);
   };
 
   const handleEditOrder = (order: Order) => {
@@ -1382,13 +1523,17 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
         {activeTab === 'ordini' && (
           <OrdersTab
-            orders={orders}
+            orders={activeOrders}
+            trashedOrders={trashedOrders}
             currentYear={currentYear}
             currentQuarter={currentQuarter}
             onSelectYear={setCurrentYear}
             onSelectQuarter={setCurrentQuarter}
             onUpdateOrder={handleSaveOrder}
             onDeleteOrder={handleDeleteOrder}
+            onDeleteMultipleOrders={handleDeleteMultipleOrders}
+            onRestoreOrders={handleRestoreFromTrash}
+            onPermanentDeleteOrders={handlePermanentDeleteFromTrash}
             onEditOrder={handleEditOrder}
             onOpenSendEmail={handleOpenSendEmail}
             onOpenDetailModal={(o) => setDetailOrderId(o.id)}
@@ -1404,7 +1549,7 @@ export default function App() {
         {activeTab === 'modelli' && (
           <TemplatesTab
             templates={templates}
-            orders={orders}
+            orders={activeOrders}
             placeholders={placeholders}
             onSaveTemplate={handleSaveTemplate}
             onDeleteTemplate={handleDeleteTemplate}
@@ -1417,7 +1562,7 @@ export default function App() {
           <AutomationTab
             rules={rules}
             templates={templates}
-            orders={orders}
+            orders={activeOrders}
             placeholders={placeholders}
             queuedEmails={queuedEmails}
             currentYear={currentYear}
@@ -1437,7 +1582,7 @@ export default function App() {
 
         {activeTab === 'python' && (
           <PythonAppTab
-            orders={orders}
+            orders={activeOrders}
             templates={templates}
             rules={rules}
             placeholders={placeholders}
@@ -1452,7 +1597,7 @@ export default function App() {
 
         {activeTab === 'statistiche' && (
           <StatsTab
-            orders={orders}
+            orders={activeOrders}
             currentYear={currentYear}
             onUpdateOrder={handleSaveOrder}
             onSelectOrderDetail={(o) => setDetailOrderId(o.id)}
@@ -1474,7 +1619,7 @@ export default function App() {
         isOpen={!!detailOrder}
         onClose={() => setDetailOrderId(null)}
         order={detailOrder}
-        allOrders={orders}
+        allOrders={activeOrders}
         allLogs={logs}
         onEditOrder={handleEditOrder}
         onOpenSendEmail={handleOpenSendEmail}
@@ -1488,6 +1633,7 @@ export default function App() {
         initialOrder={editingOrder}
         currentYear={currentYear}
         currentQuarter={currentQuarter}
+        allOrders={activeOrders}
       />
 
       <SendEmailModal
@@ -1513,7 +1659,7 @@ export default function App() {
       <NewPeriodModal
         isOpen={isNewPeriodModalOpen}
         onClose={() => setIsNewPeriodModalOpen(false)}
-        orders={orders}
+        orders={activeOrders}
         currentYear={currentYear}
         currentQuarter={currentQuarter}
         onGenerateNewPeriod={handleGenerateNewPeriod}
@@ -1548,7 +1694,7 @@ export default function App() {
       <CommandPaletteModal
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}
-        orders={orders}
+        orders={activeOrders}
         currentYear={currentYear}
         currentQuarter={currentQuarter}
         canUndo={undoStack.length > 0}
@@ -1568,7 +1714,7 @@ export default function App() {
         }}
         currentYear={currentYear}
         currentQuarter={currentQuarter}
-        ordersCount={orders.length}
+        ordersCount={activeOrders.length}
         cloudUserEmail={cloudUser?.email || null}
         cloudStatus={cloudStatus}
         workspaceContext={workspaceContext}

@@ -78,6 +78,18 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
     }
   };
 
+  const handleReconnectClick = async (target: DriveSyncTarget) => {
+    setErrMsg(null);
+    setBusyMessage(`Riconnessione account ${target.email}...`);
+    try {
+      await onReconnectDriveTarget(target);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : 'Riconnessione Google Drive annullata.');
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
   const handleSyncDriveClick = async (target: DriveSyncTarget) => {
     setErrMsg(null);
     if (target.fileId && !isTargetOverwriteConfirmed(target.id)) {
@@ -260,7 +272,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
                           {!hasToken && (
                             <button
                               type="button"
-                              onClick={() => onReconnectDriveTarget(target)}
+                              onClick={() => handleReconnectClick(target)}
                               className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white font-semibold rounded-md cursor-pointer"
                             >
                               Riconnetti

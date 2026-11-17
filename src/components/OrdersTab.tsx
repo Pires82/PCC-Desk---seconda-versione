@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Order,
   Trimestre,
@@ -44,6 +44,9 @@ import {
   Upload,
   RotateCcw,
   Hourglass,
+  Archive,
+  ChevronDown,
+  AlertTriangle,
 } from 'lucide-react';
 import { ImportExcelModal, ImportMergeMode } from './ImportExcelModal';
 
@@ -66,12 +69,16 @@ import {
 
 interface OrdersTabProps {
   orders: Order[];
+  trashedOrders?: Order[];
   currentYear: number;
   currentQuarter: Trimestre;
   onSelectYear: (year: number) => void;
   onSelectQuarter: (quarter: Trimestre) => void;
   onUpdateOrder: (order: Order) => void;
   onDeleteOrder: (orderId: string) => void;
+  onDeleteMultipleOrders?: (orderIds: string[]) => void;
+  onRestoreOrders?: (orderIds: string[]) => void;
+  onPermanentDeleteOrders?: (orderIds: string[]) => void;
   onEditOrder: (order: Order) => void;
   onOpenSendEmail: (order: Order) => void;
   onOpenDetailModal?: (order: Order) => void;
@@ -94,12 +101,16 @@ interface OrdersTabProps {
 
 export const OrdersTab: React.FC<OrdersTabProps> = ({
   orders,
+  trashedOrders = [],
   currentYear,
   currentQuarter,
   onSelectYear,
   onSelectQuarter,
   onUpdateOrder,
   onDeleteOrder,
+  onDeleteMultipleOrders,
+  onRestoreOrders,
+  onPermanentDeleteOrders,
   onEditOrder,
   onOpenSendEmail,
   onOpenDetailModal,
@@ -222,6 +233,55 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     count: number;
   } | null>(null);
 
+  // Archive dropdown state
+  const [isArchiveOpen, setIsArchiveOpen] = useState(false);
+  const archiveMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isArchiveOpen) return;
+    const handleOutside = (ev: MouseEvent) => {
+      if (archiveMenuRef.current && !archiveMenuRef.current.contains(ev.target as Node)) {
+        setIsArchiveOpen(false);
+      }
+    };
+    const handleEsc = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setIsArchiveOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [isArchiveOpen]);
+
+  // Multi-selection & Deletion confirmation state
+  const [selectedOrderIds, setSelectedOrderIds] = useState<Set<string>>(new Set());
+  const [deleteConfirm, setDeleteConfirm] = useState<
+    | { mode: 'single'; orderId: string; label: string }
+    | { mode: 'selected'; orderIds: string[] }
+    | null
+  >(null);
+
+  // Cestino (Trash Bin) state
+  const [isTrashModalOpen, setIsTrashModalOpen] = useState(false);
+  const [trashSearchTerm, setTrashSearchTerm] = useState('');
+  const [selectedTrashIds, setSelectedTrashIds] = useState<Set<string>>(new Set());
+  const [confirmPermanentIds, setConfirmPermanentIds] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    setSelectedOrderIds(new Set());
+  }, [currentYear, currentQuarter]);
+
+  useEffect(() => {
+    const validIds = new Set(trashedOrders.map((o) => o.id));
+    setSelectedTrashIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(Array.from(prev).filter((id) => validIds.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [trashedOrders]);
+
   const handleExecuteAccedi = async (order: Order, e?: React.MouseEvent) => {
     e?.stopPropagation();
     const username = order.credenziali?.nomeUtente || '';
@@ -305,16 +365,57 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     }, 2000);
   };
 
-  // Available years in dataset
-  const availableYears = Array.from(new Set(orders.map((o) => o.annoCompetenza || 2026))).sort();
-  if (!availableYears.includes(currentYear)) availableYears.push(currentYear);
-  if (!availableYears.includes(2027)) availableYears.push(2027);
-  availableYears.sort();
+  // Current working year(s) (>= calendarYear) vs Previous years in Archivio (< calendarYear)
+  const calendarYear = new Date().getFullYear();
+  const orderYears = Array.from(new Set(orders.map((o) => o.annoCompetenza || calendarYear)));
+
+  const workingYears = Array.from(
+    new Set([
+      calendarYear,
+      ...orderYears.filter((y) => y >= calendarYear),
+      ...(currentYear >= calendarYear ? [currentYear] : []),
+    ])
+  ).sort((a, b) => a - b);
+
+  const archiveYears = Array.from(
+    new Set([
+      calendarYear - 1,
+      calendarYear - 2,
+      ...orderYears.filter((y) => y < calendarYear),
+      ...(currentYear < calendarYear ? [currentYear] : []),
+    ])
+  )
+    .filter((y) => y < calendarYear)
+    .sort((a, b) => b - a);
+
+  const yearOrderCounts = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const o of orders) {
+      const yr = o.annoCompetenza || calendarYear;
+      map.set(yr, (map.get(yr) || 0) + 1);
+    }
+    return map;
+  }, [orders, calendarYear]);
 
   // Filter orders by active Year and Quarter
   const currentPeriodOrders = orders.filter(
-    (o) => (o.annoCompetenza || 2026) === currentYear && (o.trimestre || 'T1_APRILE') === currentQuarter
+    (o) => (o.annoCompetenza || calendarYear) === currentYear && (o.trimestre || 'T1_APRILE') === currentQuarter
   );
+
+  // Prune selected IDs that no longer exist in currentPeriodOrders
+  useEffect(() => {
+    setSelectedOrderIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validIds = new Set(currentPeriodOrders.map((o) => o.id));
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [currentPeriodOrders]);
 
   const togglePasswordVisibility = (id: string) => {
     setVisiblePasswords((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -867,6 +968,69 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     resetColFilters();
   };
 
+  // Multi-select & delete handlers
+  const visibleOrderIds = filteredAndSortedOrders.map((o) => o.id);
+  const selectedVisibleCount = visibleOrderIds.filter((id) => selectedOrderIds.has(id)).length;
+  const allVisibleSelected =
+    visibleOrderIds.length > 0 && selectedVisibleCount === visibleOrderIds.length;
+  const someVisibleSelected =
+    selectedVisibleCount > 0 && selectedVisibleCount < visibleOrderIds.length;
+
+  const toggleSelectOrder = (orderId: string) => {
+    setSelectedOrderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(orderId)) next.delete(orderId);
+      else next.add(orderId);
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    setSelectedOrderIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        visibleOrderIds.forEach((id) => next.delete(id));
+      } else {
+        visibleOrderIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
+  const handleExecuteDeleteConfirm = () => {
+    if (!deleteConfirm) return;
+    if (deleteConfirm.mode === 'single') {
+      onDeleteOrder(deleteConfirm.orderId);
+      setSelectedOrderIds((prev) => {
+        if (!prev.has(deleteConfirm.orderId)) return prev;
+        const next = new Set(prev);
+        next.delete(deleteConfirm.orderId);
+        return next;
+      });
+    } else {
+      const ids = deleteConfirm.orderIds;
+      if (onDeleteMultipleOrders) {
+        onDeleteMultipleOrders(ids);
+      } else {
+        ids.forEach((id) => onDeleteOrder(id));
+      }
+      setSelectedOrderIds(new Set());
+    }
+    setDeleteConfirm(null);
+  };
+
+  const filteredTrashedOrders = useMemo(() => {
+    const q = trashSearchTerm.trim().toLowerCase();
+    if (!q) return trashedOrders;
+    return trashedOrders.filter((o) => {
+      const name = cleanComuneName(o.nomeComune).toLowerCase();
+      const yr = String(o.annoCompetenza || '');
+      const gest = (o.gestionale || '').toLowerCase();
+      const anni = (o.anniAllineare || '').toLowerCase();
+      return name.includes(q) || yr.includes(q) || gest.includes(q) || anni.includes(q);
+    });
+  }, [trashedOrders, trashSearchTerm]);
+
   const [exportingXlsx, setExportingXlsx] = useState(false);
 
   const handleExportXLSX = async () => {
@@ -954,14 +1118,16 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       <div className="bg-white/95 backdrop-blur-md p-4 rounded-xl border border-slate-200/90 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         {/* Period controls */}
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
               Anno Esercizio:
             </span>
+            {/* Anno corrente di lavorazione (+ eventuali anni futuri) */}
             <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
-              {availableYears.map((yr) => (
+              {workingYears.map((yr) => (
                 <button
                   key={yr}
+                  type="button"
                   onClick={() => onSelectYear(yr)}
                   className={`px-3 py-1 text-xs font-bold rounded-md transition cursor-pointer ${
                     currentYear === yr
@@ -972,6 +1138,75 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   {yr}
                 </button>
               ))}
+            </div>
+
+            {/* Archivio con tutti gli anni precedenti */}
+            <div className="relative" ref={archiveMenuRef}>
+              <button
+                type="button"
+                onClick={() => setIsArchiveOpen((prev) => !prev)}
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition cursor-pointer ${
+                  currentYear < calendarYear
+                    ? 'bg-amber-50 border-amber-400 text-amber-900 shadow-2xs ring-1 ring-amber-400/30'
+                    : 'bg-slate-100/90 border-slate-200 text-slate-700 hover:bg-slate-200/80 hover:text-slate-900'
+                }`}
+                title="Apri archivio degli anni precedenti"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>
+                  {currentYear < calendarYear ? `Archivio: ${currentYear}` : 'Archivio'}
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${
+                    isArchiveOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {isArchiveOpen && (
+                <div className="absolute left-0 mt-1.5 w-56 bg-white border border-slate-200 rounded-xl shadow-xl z-40 py-1.5 animate-in fade-in zoom-in-95 duration-100">
+                  <div className="px-3 py-1.5 border-b border-slate-100 flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Anni Precedenti
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-medium">
+                      &lt; {calendarYear}
+                    </span>
+                  </div>
+                  <div className="max-h-60 overflow-y-auto py-1">
+                    {archiveYears.map((yr) => {
+                      const count = yearOrderCounts.get(yr) || 0;
+                      const isActive = currentYear === yr;
+                      return (
+                        <button
+                          key={yr}
+                          type="button"
+                          onClick={() => {
+                            onSelectYear(yr);
+                            setIsArchiveOpen(false);
+                          }}
+                          className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between transition cursor-pointer ${
+                            isActive
+                              ? 'bg-amber-50 text-amber-900 font-bold'
+                              : 'text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="font-mono tabular-nums font-bold">{yr}</span>
+                          <span
+                            className={`text-[11px] font-medium px-2 py-0.5 rounded-md ${
+                              count > 0
+                                ? 'bg-slate-100 text-slate-700'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {count === 0 ? 'Vuoto' : `${count} ${count === 1 ? 'ente' : 'enti'}`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1262,8 +1497,78 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
               <span>{exportingXlsx ? 'Esportazione...' : 'Esporta Excel (.xlsx)'}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmPermanentIds(null);
+                setTrashSearchTerm('');
+                setSelectedTrashIds(new Set());
+                setIsTrashModalOpen(true);
+              }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition cursor-pointer ${
+                trashedOrders.length > 0
+                  ? 'text-slate-800 bg-slate-100 border-slate-300 hover:bg-slate-200/80'
+                  : 'text-slate-600 bg-slate-50 border-slate-200 hover:bg-slate-100'
+              }`}
+              title="Apri il Cestino per visualizzare, ripristinare o eliminare definitivamente le voci rimosse"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-slate-600" />
+              <span>Cestino</span>
+              {trashedOrders.length > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-600 text-white font-mono tabular-nums leading-none">
+                  {trashedOrders.length}
+                </span>
+              )}
+            </button>
           </div>
         </div>
+
+        {/* Multi-row selection action bar */}
+        {selectedOrderIds.size > 0 && (
+          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-rose-50/70 -mx-1 px-3 py-2 rounded-lg border border-rose-200/80">
+            <div className="flex items-center gap-2 text-xs font-semibold text-rose-950">
+              <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-rose-600 text-white font-mono tabular-nums font-bold">
+                {selectedOrderIds.size}
+              </span>
+              <span>
+                {selectedOrderIds.size === 1
+                  ? 'voce selezionata'
+                  : 'voci selezionate'}
+              </span>
+              {!allVisibleSelected && filteredAndSortedOrders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrderIds(new Set(visibleOrderIds))}
+                  className="text-xs font-semibold text-blue-700 hover:text-blue-900 underline ml-2 cursor-pointer"
+                >
+                  Seleziona tutte le visibili ({filteredAndSortedOrders.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedOrderIds(new Set())}
+                className="text-xs font-medium text-slate-600 hover:text-slate-900 underline ml-2 cursor-pointer"
+              >
+                Deseleziona
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                setDeleteConfirm({
+                  mode: 'selected',
+                  orderIds: Array.from(selectedOrderIds),
+                })
+              }
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition shadow-xs cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Elimina selezionati ({selectedOrderIds.size})</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Main Full Gestionale Table - Windows 11 Modern Table Styling */}
@@ -1272,6 +1577,20 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="bg-slate-100/95 border-b border-slate-200 text-slate-800 uppercase tracking-wider text-[11px] font-bold">
+                <th className="py-2.5 px-2.5 w-9 text-center">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    ref={(el) => {
+                      if (el) el.indeterminate = someVisibleSelected;
+                    }}
+                    onChange={toggleSelectAllVisible}
+                    disabled={filteredAndSortedOrders.length === 0}
+                    aria-label="Seleziona o deseleziona tutte le voci visibili"
+                    title="Seleziona / deseleziona tutte le righe visibili"
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-40"
+                  />
+                </th>
                 <th className="py-2.5 px-3 whitespace-nowrap text-center">Stato</th>
                 <th className="py-2.5 px-3 min-w-[160px] text-center">Ente / Servizi</th>
                 <th className="py-2.5 px-3 min-w-[130px] text-center">Servizio Scadenze</th>
@@ -1291,6 +1610,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
               {/* Excel-Style Header Filter Row */}
               <tr className="bg-slate-50/95 border-b border-slate-300 text-[10px]">
+                <th className="py-1.5 px-2"></th>
                 <th className="py-1.5 px-2 text-center font-medium text-slate-400">
                   <Filter className="w-3 h-3 mx-auto text-slate-400" />
                 </th>
@@ -1423,9 +1743,9 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
             <tbody className="divide-y divide-slate-200">
               {filteredAndSortedOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={15} className="py-12 text-center text-slate-400">
+                  <td colSpan={16} className="py-12 text-center text-slate-400">
                     <p className="text-sm font-medium">Nessun ente trovato per l'anno {currentYear} ({TRIMESTRI.find((t) => t.id === currentQuarter)?.nome})</p>
-                    <p className="text-xs mt-1">Usa "+ Nuovo Foglio Trimestrale / Annuale" per generare le lavorazioni.</p>
+                    <p className="text-xs mt-1">Usa "+ Nuovo Foglio Trimestrale / Annuale" o "Importa Excel" per caricare le lavorazioni.</p>
                   </td>
                 </tr>
               ) : (
@@ -1435,6 +1755,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   const rowState = getOrderRowState(order);
                   const waitDays = getActivationWaitDays(order);
                   const stalledExportDays = getStalledExportDays(order);
+                  const isSelected = selectedOrderIds.has(order.id);
 
                   // Row highlight styling: Green if completed, Blue if in attesa ordine, Red if cancelled, standard otherwise
                   let rowBgClass = 'hover:bg-slate-50/80';
@@ -1447,7 +1768,23 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   }
 
                   return (
-                    <tr key={order.id} className={`transition-colors text-xs ${rowBgClass}`}>
+                    <tr
+                      key={order.id}
+                      className={`transition-colors text-xs ${rowBgClass} ${
+                        isSelected ? 'ring-2 ring-inset ring-rose-400/70 bg-rose-50/40' : ''
+                      }`}
+                    >
+                      {/* Checkbox selezione multipla */}
+                      <td className="py-2.5 px-2.5 align-top text-center">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectOrder(order.id)}
+                          aria-label={`Seleziona ${cleanName}`}
+                          className="w-3.5 h-3.5 mt-1 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                        />
+                      </td>
+
                       {/* 0. Stato (✓ Verde, L Lavorazione, W Blu, ✕ Rosso) */}
                       <td className="py-2.5 px-3 align-top whitespace-nowrap">
                         <div className="flex items-center justify-center gap-1">
@@ -3134,13 +3471,15 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                           </button>
 
                           <button
-                            onClick={() => {
-                              if (confirm(`Eliminare la scheda dell'ente ${cleanName}?`)) {
-                                onDeleteOrder(order.id);
-                              }
-                            }}
-                            className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition"
-                            title="Elimina"
+                            onClick={() =>
+                              setDeleteConfirm({
+                                mode: 'single',
+                                orderId: order.id,
+                                label: cleanName,
+                              })
+                            }
+                            className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition cursor-pointer"
+                            title="Elimina voce"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -3154,6 +3493,379 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Delete Confirmation Modal (Single / Multi-Select / Clear Quarter) */}
+      {deleteConfirm && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="p-5 border-b border-slate-100 bg-rose-50/70 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {deleteConfirm.mode === 'single'
+                      ? `Spostare ${deleteConfirm.label} nel Cestino?`
+                      : `Spostare ${deleteConfirm.orderIds.length} voci selezionate nel Cestino?`}
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    Potrai ripristinarle in qualsiasi momento dal pulsante Cestino
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteConfirm(null)}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-white/70 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs text-slate-700">
+              {deleteConfirm.mode === 'single' && (
+                <p className="leading-relaxed">
+                  Stai per spostare nel Cestino la scheda dell&apos;ente{' '}
+                  <strong>{deleteConfirm.label}</strong> dal trimestre{' '}
+                  <strong>
+                    {TRIMESTRI.find((t) => t.id === currentQuarter)?.nome} {currentYear}
+                  </strong>
+                  .
+                </p>
+              )}
+
+              {deleteConfirm.mode === 'selected' && (
+                <p className="leading-relaxed">
+                  Stai per spostare nel Cestino <strong>{deleteConfirm.orderIds.length}</strong>{' '}
+                  {deleteConfirm.orderIds.length === 1 ? 'scheda selezionata' : 'schede selezionate'} da{' '}
+                  <strong>
+                    {TRIMESTRI.find((t) => t.id === currentQuarter)?.nome} {currentYear}
+                  </strong>
+                  .
+                </p>
+              )}
+
+              <div className="bg-amber-50/80 border border-amber-200 rounded-lg px-3 py-2 text-[11px] text-amber-900">
+                Le voci eliminate finiscono nel <strong>Cestino</strong> (sincronizzato su Cloud): puoi
+                ripristinarle al loro posto oppure eliminarle definitivamente da lì.
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirm(null)}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition cursor-pointer"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExecuteDeleteConfirm}
+                  className="px-4 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition shadow-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>
+                    {deleteConfirm.mode === 'single'
+                      ? 'Sposta nel Cestino'
+                      : `Sposta nel Cestino (${deleteConfirm.orderIds.length})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cestino (Trash Bin) Modal */}
+      {isTrashModalOpen && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-3xl w-full overflow-hidden flex flex-col max-h-[88vh] animate-in fade-in zoom-in-95 duration-150">
+            {/* Header */}
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-slate-200/80 text-slate-700 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4.5 h-4.5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">Cestino</h3>
+                    <span className="px-2 py-0.5 text-[11px] font-mono font-bold rounded-full bg-slate-200 text-slate-800">
+                      {trashedOrders.length} {trashedOrders.length === 1 ? 'voce' : 'voci'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Ripristina le voci eliminate nel rispettivo anno e trimestre oppure eliminale definitivamente.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsTrashModalOpen(false);
+                  setConfirmPermanentIds(null);
+                }}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Search & Bulk Controls */}
+            {trashedOrders.length > 0 && (
+              <div className="px-5 py-3 border-b border-slate-100 bg-white flex flex-wrap items-center justify-between gap-2.5">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="absolute left-3 top-2 w-3.5 h-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={trashSearchTerm}
+                    onChange={(e) => setTrashSearchTerm(e.target.value)}
+                    placeholder="Cerca ente, anno o gestionale nel cestino..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  {selectedTrashIds.size > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onRestoreOrders?.(Array.from(selectedTrashIds));
+                          setSelectedTrashIds(new Set());
+                          setConfirmPermanentIds(null);
+                        }}
+                        className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Ripristina selezionati ({selectedTrashIds.size})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmPermanentIds(Array.from(selectedTrashIds))}
+                        className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Elimina definit. ({selectedTrashIds.size})</span>
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRestoreOrders?.(trashedOrders.map((o) => o.id));
+                      setSelectedTrashIds(new Set());
+                      setConfirmPermanentIds(null);
+                    }}
+                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Ripristina tutto</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setConfirmPermanentIds(trashedOrders.map((o) => o.id))}
+                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg transition cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Svuota Cestino</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Inline Confirmation Banner for Permanent Deletion */}
+            {confirmPermanentIds && confirmPermanentIds.length > 0 && (
+              <div className="px-5 py-3 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2 text-rose-900">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>
+                    Confermi l&apos;<strong>eliminazione definitiva</strong> di{' '}
+                    <strong>{confirmPermanentIds.length}</strong>{' '}
+                    {confirmPermanentIds.length === 1 ? 'voce' : 'voci'}? Non sarà più possibile
+                    ripristinarle dal Cestino.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmPermanentIds(null)}
+                    className="px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+                  >
+                    Annulla
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onPermanentDeleteOrders?.(confirmPermanentIds);
+                      setConfirmPermanentIds(null);
+                      setSelectedTrashIds(new Set());
+                    }}
+                    className="px-3 py-1 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-md cursor-pointer"
+                  >
+                    Conferma Elimina Definitivamente
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Trash List Body */}
+            <div className="flex-1 overflow-y-auto p-4">
+              {trashedOrders.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                    <Trash2 className="w-6 h-6" />
+                  </div>
+                  <div className="text-sm font-semibold text-slate-700">Il Cestino è vuoto</div>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    Quando elimini uno o più ordini dalla tabella, compariranno qui pronti per essere
+                    ripristinati in caso di necessità.
+                  </p>
+                </div>
+              ) : filteredTrashedOrders.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500">
+                  Nessuna voce trovata nel cestino per &ldquo;{trashSearchTerm}&rdquo;.
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 text-[11px] font-bold uppercase tracking-wider">
+                        <th className="py-2 px-3 w-9 text-center">
+                          <input
+                            type="checkbox"
+                            checked={
+                              filteredTrashedOrders.length > 0 &&
+                              filteredTrashedOrders.every((o) => selectedTrashIds.has(o.id))
+                            }
+                            onChange={() => {
+                              const allSelected =
+                                filteredTrashedOrders.length > 0 &&
+                                filteredTrashedOrders.every((o) => selectedTrashIds.has(o.id));
+                              setSelectedTrashIds((prev) => {
+                                const next = new Set(prev);
+                                if (allSelected) {
+                                  filteredTrashedOrders.forEach((o) => next.delete(o.id));
+                                } else {
+                                  filteredTrashedOrders.forEach((o) => next.add(o.id));
+                                }
+                                return next;
+                              });
+                            }}
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 cursor-pointer"
+                            aria-label="Seleziona tutto nel cestino"
+                          />
+                        </th>
+                        <th className="py-2 px-3">Ente / Comune</th>
+                        <th className="py-2 px-3 whitespace-nowrap">Anno &amp; Trimestre</th>
+                        <th className="py-2 px-3 whitespace-nowrap">Servizi / Anni</th>
+                        <th className="py-2 px-3 whitespace-nowrap">Eliminato il</th>
+                        <th className="py-2 px-3 text-right whitespace-nowrap">Azioni</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredTrashedOrders.map((item) => {
+                        const qLabel =
+                          TRIMESTRI.find((t) => t.id === item.trimestre)?.nome || item.trimestre;
+                        const trashedDateLabel = item.cestinatoAt
+                          ? new Date(item.cestinatoAt).toLocaleString('it-IT', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : '-';
+                        return (
+                          <tr key={item.id} className="hover:bg-slate-50/80 transition">
+                            <td className="py-2.5 px-3 text-center">
+                              <input
+                                type="checkbox"
+                                checked={selectedTrashIds.has(item.id)}
+                                onChange={() =>
+                                  setSelectedTrashIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(item.id)) next.delete(item.id);
+                                    else next.add(item.id);
+                                    return next;
+                                  })
+                                }
+                                className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 cursor-pointer"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-bold text-slate-900">
+                                {cleanComuneName(item.nomeComune)}
+                              </div>
+                              {item.gestionale && (
+                                <span className="inline-block mt-0.5 text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                  {item.gestionale}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <span className="font-mono font-bold text-slate-800">
+                                {item.annoCompetenza}
+                              </span>
+                              <span className="text-slate-500 ml-1.5 text-[11px]">· {qLabel}</span>
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap font-mono text-[11px] text-slate-600">
+                              {item.anniAllineare || '-'}
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap text-[11px] text-slate-500 font-mono">
+                              {trashedDateLabel}
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onRestoreOrders?.([item.id])}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition cursor-pointer"
+                                  title={`Ripristina in ${item.annoCompetenza} · ${qLabel}`}
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Ripristina</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmPermanentIds([item.id])}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-md transition cursor-pointer"
+                                  title="Elimina definitivamente"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between text-xs text-slate-500">
+              <span>
+                Il ripristino riporta la voce nel suo anno/trimestre originale con tutti i dati intatti.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsTrashModalOpen(false);
+                  setConfirmPermanentIds(null);
+                }}
+                className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+              >
+                Chiudi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Rollover Confirmation Modal */}
       {rolloverConfirm && (

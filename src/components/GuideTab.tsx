@@ -214,28 +214,28 @@ export const GuideTab: React.FC<GuideTabProps> = ({
         'Tabella Ordini: 7 contatori-filtro centrati in alto, semaforo materiale (Verde/Giallo), stato lavorazione (W, P, ✓, ✕) e export Excel a colori.',
       passi: [
         {
+          titolo: 'Anno Corrente, Archivio Storico & Selezione Multipla con Cestino',
+          dettaglio:
+            'In alto trovi l’anno corrente di lavorazione e accanto il menu "Archivio" con tutti gli anni precedenti. Puoi selezionare una o più righe (o tutte insieme dalla casella in intestazione) per spostarle nel Cestino: dal pulsante "Cestino" nella barra superiore puoi ripristinare singole voci, quelle selezionate o tutto nell’anno/trimestre originale, oppure eliminarle definitivamente.',
+        },
+        {
+          titolo: 'Recupero Anagrafiche + Password su Nuovo Ordine',
+          dettaglio:
+            'Quando inserisci un nuovo ordine per un Ente già seguito anche anni addietro, dentro la scheda "Nuova Scheda Ente" trovi il riquadro "Recupera Anagrafiche + Password" (e il suggerimento automatico digitando il nome del Comune): con un clic ricarichi credenziali MEF/SPID, password, referenti, email, telefoni e gestionale dall’ultimo anno elaborato.',
+        },
+        {
           titolo: 'I 7 Riquadri Contatore / Filtro Rapido sopra la Tabella',
           dettaglio:
-            'In alto trovi i 7 riquadri centrati e cliccabili: Enti Foglio, Lavorabili (materiale tutto pronto), Mat. Mancante, Completati, In Lavorazione, In Attesa Ordine e Annullati. Un clic su un riquadro filtra istantaneamente l’elenco; la barra subito sotto offre i preset rapidi in un clic e la ricerca istantanea.',
+            'In alto trovi i 7 riquadri centrati e cliccabili: Enti Foglio, Lavorabili (materiale tutto pronto), Mat. Mancante, Completati, In Lavorazione, In Attesa Ordine e Annullati. Un clic su un riquadro filtra istantaneamente l’elenco.',
         },
         {
-          titolo: 'Importazione ed Esportazione Excel (.xlsx) con colori originali',
+          titolo: 'Importazione/Esportazione Excel, Semaforo Materiale & Accesso MEF/SPID',
           dettaglio:
-            'Usa "Importa Excel" per caricare il prospetto completo (Comune, Credenziali, Referenti multipli, Email, Telefoni, Attivazione, Step, Report e Finito, saltando la colonna G). "Esporta Excel (.xlsx)" salva il foglio mantenendo esattamente i colori di righe e celle.',
-        },
-        {
-          titolo: 'Semaforo Materiale (4 voci + data automatica Export)',
-          dettaglio:
-            'Le 3 voci obbligatorie sono Non pagate, 003 e Password. Quando tutte sono "Sì" o "Fare senza", la cella diventa Verde (Lavorabile); se almeno una è "No" diventa Gialla. Se imposti Export su "In elaborazione", viene aggiunta in automatico la data odierna (es. In elaborazione 16/11/2026) con avviso visivo sulla riga se resta fermo da 5+ giorni.',
-        },
-        {
-          titolo: 'Stati riga (W / P / ✓ / ✕), Diario Ente e Login MEF / SPID',
-          dettaglio:
-            'Nella colonna Stato scegli rapidamente tra W (In attesa ordine, riga blu), P (In lavorazione), ✓ (Completato, riga verde) e ✕ (Annullato, riga rossa). Cliccando sul nome del Comune apri il Diario Cronologico completo; accanto alle credenziali copi Username/Password (ottimizzato anche per appunti Ditto) o apri l’Assistente Login MEF/SPID.',
+            'Con "Importa Excel" ed "Esporta Excel (.xlsx)" mantieni tutti i colori originali. Le 3 voci obbligatorie (Non pagate, 003, Password) governano il semaforo Verde/Giallo; accanto alle credenziali copi Username/Password (ottimizzato per Ditto) o apri l’Assistente Login MEF/SPID.',
         },
       ],
       suggerimentoPratico:
-        'Se modifichi o elimini un dato per errore nella tabella Ordini, premi "Annulla (Ctrl+Z)" nella barra in alto per ripristinare subito lo stato precedente.',
+        'Se elimini una o più righe per errore, premi "Annulla (Ctrl+Z)" oppure apri il pulsante "Cestino" per ripristinarle esattamente nel trimestre e anno in cui si trovavano.',
       azioneLabel: 'Vai a Ordini',
       onAzione: () => onNavigateTab('ordini'),
     },

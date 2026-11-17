@@ -206,6 +206,8 @@ export function buildOrderPayload(
     ultimoSollecitoAt: clampStr(order.ultimoSollecitoAt || '', 60),
     stepSequenzaCompletato: Math.min(10, Math.max(0, Math.trunc(Number(order.stepSequenzaCompletato) || 0))),
     storicoModifiche: cleanStorico,
+    cestinato: Boolean(order.cestinato),
+    cestinatoAt: clampStr(order.cestinatoAt || '', 60),
     updatedAt: serverTimestamp(),
   };
 
@@ -657,6 +659,8 @@ export function subscribeUserOrders(
           altriServizi: Array.isArray(data.altriServizi) ? data.altriServizi : [],
           costiServizi: (data.costiServizi as Order['costiServizi']) || undefined,
           storicoModifiche: Array.isArray(data.storicoModifiche) ? data.storicoModifiche : [],
+          cestinato: Boolean(data.cestinato),
+          cestinatoAt: (data.cestinatoAt as string) || undefined,
         };
       });
       onData(items);
@@ -833,6 +837,70 @@ export async function deleteOrderInCloud(workspaceUid: string, orderId: string):
     await deleteDoc(doc(db, 'users', workspaceUid, 'orders', safeId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function batchDeleteOrdersInCloud(
+  workspaceUid: string,
+  orderIds: string[]
+): Promise<void> {
+  if (!orderIds || orderIds.length === 0) return;
+  const path = `users/${workspaceUid}/orders`;
+  try {
+    const CHUNK_SIZE = 400;
+    const uniqueSafeIds = Array.from(new Set(orderIds.map((id) => sanitizeDocId(id))));
+    for (let i = 0; i < uniqueSafeIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueSafeIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const safeId of chunk) {
+        batch.delete(doc(db, 'users', workspaceUid, 'orders', safeId));
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function batchSetTrashStateInCloud(
+  workspaceUid: string,
+  targetOrders: Order[],
+  existingCloudIds: Set<string>,
+  cestinato: boolean,
+  cestinatoAt?: string,
+  authorizedEmails?: string[]
+): Promise<void> {
+  if (!targetOrders || targetOrders.length === 0) return;
+  const path = `users/${workspaceUid}/orders`;
+  const cleanStamp = cestinato ? clampStr(cestinatoAt || new Date().toISOString(), 60) : '';
+  try {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < targetOrders.length; i += CHUNK_SIZE) {
+      const chunk = targetOrders.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const order of chunk) {
+        const safeId = sanitizeDocId(order.id);
+        const ref = doc(db, 'users', workspaceUid, 'orders', safeId);
+        if (existingCloudIds.has(safeId)) {
+          batch.update(ref, {
+            cestinato,
+            cestinatoAt: cleanStamp,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const updatedOrder: Order = {
+            ...order,
+            cestinato,
+            cestinatoAt: cleanStamp || undefined,
+          };
+          const { payload } = buildOrderPayload(updatedOrder, workspaceUid, true, authorizedEmails);
+          batch.set(ref, payload);
+        }
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
