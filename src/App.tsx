@@ -1457,6 +1457,31 @@ export default function App() {
     }
   };
 
+  const handleEmptyAllOrders = () => {
+    const allOrderIds = orders.map((o) => o.id);
+    const allLogIds = logs.map((l) => l.id);
+    if (allOrderIds.length === 0 && allLogIds.length === 0) return;
+
+    pushUndoSnapshot(orders);
+    setOrders([]);
+    setLogs([]);
+
+    if (cloudUser && activeWorkspaceUid) {
+      if (allOrderIds.length > 0) {
+        batchDeleteOrdersInCloud(activeWorkspaceUid, allOrderIds).catch(console.error);
+      }
+      if (allLogIds.length > 0) {
+        clearLogsInCloud(activeWorkspaceUid, allLogIds).catch(console.error);
+      }
+    }
+
+    setPeriodNotification({
+      message: 'Database ordini svuotato completamente!',
+      sub: 'Ora l’archivio è a 0 enti: puoi inserire i tuoi ordini o importarli da Excel.',
+    });
+    setTimeout(() => setPeriodNotification(null), 5000);
+  };
+
   const handleCompleteSetupWizard = async ({
     year,
     quarter,
@@ -1481,24 +1506,12 @@ export default function App() {
     }
 
     if (dataChoice === 'empty_sheet' || dataChoice === 'import_excel') {
-      const toTrash = orders.filter((o) => !o.cestinato);
-      if (toTrash.length > 0) {
+      const allOrderIds = orders.map((o) => o.id);
+      if (allOrderIds.length > 0) {
         pushUndoSnapshot(orders);
-        const nowIso = new Date().toISOString();
-        const trashedList = toTrash.map((o) => ({ ...o, cestinato: true, cestinatoAt: nowIso }));
-        const trashIds = new Set(trashedList.map((o) => o.id));
-        setOrders((prev) =>
-          prev.map((o) => (trashIds.has(o.id) ? { ...o, cestinato: true, cestinatoAt: nowIso } : o))
-        );
+        setOrders([]);
         if (cloudUser && activeWorkspaceUid) {
-          batchSetTrashStateInCloud(
-            activeWorkspaceUid,
-            trashedList,
-            cloudOrderIdsRef.current,
-            true,
-            nowIso,
-            activeAuthorizedEmails
-          ).catch(console.error);
+          batchDeleteOrdersInCloud(activeWorkspaceUid, allOrderIds).catch(console.error);
         }
       }
     }
@@ -1585,6 +1598,7 @@ export default function App() {
             onDeleteMultipleOrders={handleDeleteMultipleOrders}
             onRestoreOrders={handleRestoreFromTrash}
             onPermanentDeleteOrders={handlePermanentDeleteFromTrash}
+            onEmptyAllOrders={handleEmptyAllOrders}
             onEditOrder={handleEditOrder}
             onOpenSendEmail={handleOpenSendEmail}
             onOpenDetailModal={(o) => setDetailOrderId(o.id)}
@@ -1721,6 +1735,38 @@ export default function App() {
         onGenerateNewPeriod={handleGenerateNewPeriod}
       />
 
+      <SetupWizardModal
+        isOpen={isSetupWizardOpen}
+        onClose={(markCompleted) => {
+          if (markCompleted) saveSetupCompleted(true);
+          setIsSetupWizardOpen(false);
+        }}
+        currentYear={currentYear}
+        currentQuarter={currentQuarter}
+        ordersCount={activeOrders.length}
+        cloudUserEmail={cloudUser?.email || null}
+        cloudStatus={cloudStatus}
+        workspaceContext={workspaceContext}
+        sharedWorkEmail={sharedWorkEmail}
+        driveTargetsCount={driveTargets.filter((t) => t.autoSync).length + localHandles.length}
+        outlookSenderEmail={outlookSenderEmail}
+        securityConfig={effectiveSecurityConfig}
+        onCloudSignIn={handleCloudSignIn}
+        onSaveSharedWorkEmail={handleSaveSharedWorkEmail}
+        onOpenDriveSync={() => setIsDriveSyncModalOpen(true)}
+        onOpenSecurityModal={() => setIsAdminSecurityModalOpen(true)}
+        onOpenPythonTab={(email) => {
+          if (email !== undefined) {
+            setOutlookSenderEmail(email);
+          }
+          saveSetupCompleted(true);
+          setIsSetupWizardOpen(false);
+          setActiveTab('python');
+        }}
+        onSaveSecurityConfig={handleSaveSecurityConfig}
+        onCompleteSetup={handleCompleteSetupWizard}
+      />
+
       <AdminSecurityModal
         isOpen={isAdminSecurityModalOpen}
         onClose={() => setIsAdminSecurityModalOpen(false)}
@@ -1762,33 +1808,9 @@ export default function App() {
         onNewOrder={handleNewOrder}
       />
 
-      <SetupWizardModal
-        isOpen={isSetupWizardOpen}
-        onClose={(markCompleted) => {
-          if (markCompleted) saveSetupCompleted(true);
-          setIsSetupWizardOpen(false);
-        }}
-        currentYear={currentYear}
-        currentQuarter={currentQuarter}
-        ordersCount={activeOrders.length}
-        cloudUserEmail={cloudUser?.email || null}
-        cloudStatus={cloudStatus}
-        workspaceContext={workspaceContext}
-        sharedWorkEmail={sharedWorkEmail}
-        driveTargetsCount={driveTargets.filter((t) => t.autoSync).length + localHandles.length}
-        outlookSenderEmail={outlookSenderEmail}
-        securityConfig={effectiveSecurityConfig}
-        onCloudSignIn={handleCloudSignIn}
-        onSaveSharedWorkEmail={handleSaveSharedWorkEmail}
-        onOpenDriveSync={() => setIsDriveSyncModalOpen(true)}
-        onOpenSecurityModal={() => setIsAdminSecurityModalOpen(true)}
-        onSaveSecurityConfig={handleSaveSecurityConfig}
-        onCompleteSetup={handleCompleteSetupWizard}
-      />
-
       {/* Period & Rollover Toast Notification */}
       {periodNotification && (
-        <div className="fixed top-20 right-6 z-50 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-2xl border border-slate-700 flex items-start gap-3 max-w-md animate-in slide-in-from-top-4 duration-200">
+        <div className="fixed top-20 right-6 z-[90] bg-slate-900 text-white px-4 py-3 rounded-xl shadow-2xl border border-slate-700 flex items-start gap-3 max-w-md animate-in slide-in-from-top-4 duration-200">
           <div className="w-8 h-8 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0 mt-0.5 font-bold">
             ⚡
           </div>

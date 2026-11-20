@@ -15,6 +15,10 @@ import {
   testConnection,
 } from '../firebase';
 import {
+  checkOutlookBridgeHealth,
+  OutlookBridgeHealth,
+} from '../services/outlookBridge';
+import {
   X,
   Calendar,
   Cloud,
@@ -60,6 +64,7 @@ interface SetupWizardModalProps {
   onSaveSharedWorkEmail?: (email: string) => Promise<void> | void;
   onOpenDriveSync: () => void;
   onOpenSecurityModal: () => void;
+  onOpenPythonTab?: (outlookEmail?: string) => void;
   onSaveSecurityConfig: (next: SecurityConfig, lockCurrentSession?: boolean) => void;
   onCompleteSetup: (options: {
     year: number;
@@ -95,6 +100,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   onSaveSharedWorkEmail,
   onOpenDriveSync,
   onOpenSecurityModal,
+  onOpenPythonTab,
   onSaveSecurityConfig,
   onCompleteSetup,
 }) => {
@@ -126,8 +132,12 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     null
   );
 
-  // Step 3: Outlook Sender Email
+  // Step 3: Outlook Sender Email & Bridge Status
   const [emailInput, setEmailInput] = useState<string>(outlookSenderEmail);
+  const [bridgeCheck, setBridgeCheck] = useState<{
+    status: 'idle' | 'checking' | 'connected' | 'offline';
+    health: OutlookBridgeHealth | null;
+  }>({ status: 'idle', health: null });
 
   // Step 4: Quick Access Password Setup
   const [enableAccessPwd, setEnableAccessPwd] = useState<boolean>(
@@ -144,8 +154,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       setStep(1);
       setSelectedYear(currentYear);
       setSelectedQuarter(currentQuarter);
-      setDataChoice('keep_current');
+      setDataChoice(ordersCount === 0 ? 'empty_sheet' : 'keep_current');
       setEmailInput(outlookSenderEmail);
+      setBridgeCheck({ status: 'idle', health: null });
       setWorkEmailInput(sharedWorkEmail);
       setShareNotice(null);
       setEnableAccessPwd(securityConfig.accessPasswordEnabled);
@@ -190,6 +201,19 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     setFbCheckState('checking');
     const ok = await testConnection();
     setFbCheckState(ok ? 'ok' : 'offline');
+  };
+
+  const handleCheckOutlookBridge = async () => {
+    setBridgeCheck((prev) => ({ ...prev, status: 'checking' }));
+    const health = await checkOutlookBridgeHealth();
+    if (health?.ok) {
+      setBridgeCheck({ status: 'connected', health });
+      if (!emailInput.trim() && health.accounts.length > 0) {
+        setEmailInput(health.accounts[0]);
+      }
+    } else {
+      setBridgeCheck({ status: 'offline', health: null });
+    }
   };
 
   const handleParseFirebaseJson = (raw: string) => {
@@ -571,7 +595,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   <label
                     className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition ${
                       dataChoice === 'empty_sheet'
-                        ? 'bg-slate-100 border-slate-400 ring-1 ring-slate-400/30'
+                        ? 'bg-slate-100 border-slate-500 ring-1 ring-slate-500/30'
                         : 'bg-white border-slate-200 hover:border-slate-300'
                     }`}
                   >
@@ -584,10 +608,10 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     />
                     <div className="text-xs">
                       <div className="font-bold text-slate-900">
-                        Inizia con un foglio completamente vuoto (0 enti)
+                        Database vuoto (0 enti — gli ordini li inserisco io)
                       </div>
                       <div className="text-slate-500 mt-0.5">
-                        Pulisce gli ordini dimostrativi mantenendo intatti tutti i modelli email, i segnaposto e le regole.
+                        Svuota definitivamente eventuali ordini esistenti mantenendo intatti modelli email, segnaposto e regole.
                       </div>
                     </div>
                   </label>
@@ -965,7 +989,69 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 </div>
               </div>
 
-              <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/60 space-y-2 text-xs text-blue-950">
+              <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Collegamento Outlook Desktop PC (http://127.0.0.1:5678)
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Verifica se l&apos;eseguibile Windows PCCDesk_Outlook.exe è attivo e rileva gli account Outlook configurati.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCheckOutlookBridge}
+                    disabled={bridgeCheck.status === 'checking'}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 text-blue-600 ${
+                        bridgeCheck.status === 'checking' ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span>Verifica Ponte Outlook</span>
+                  </button>
+                </div>
+
+                {bridgeCheck.status === 'connected' && bridgeCheck.health && (
+                  <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 space-y-2">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>
+                        Ponte Outlook attivo ({bridgeCheck.health.outlookAvailable ? 'Outlook Desktop pronto' : 'Outlook non rilevato'})
+                      </span>
+                    </div>
+                    {bridgeCheck.health.accounts.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-emerald-800 font-semibold">Seleziona account:</span>
+                        {bridgeCheck.health.accounts.map((acc) => (
+                          <button
+                            key={acc}
+                            type="button"
+                            onClick={() => setEmailInput(acc)}
+                            className={`px-2 py-1 rounded-md text-[11px] font-mono border cursor-pointer transition ${
+                              emailInput.trim().toLowerCase() === acc.toLowerCase()
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {acc}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {bridgeCheck.status === 'offline' && (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                    Ponte locale non rilevato su questo PC in questo momento. Puoi comunque scaricare o avviare l&apos;eseguibile dalla scheda <strong>App Python</strong> dopo la configurazione.
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/60 space-y-2.5 text-xs text-blue-950">
                 <div className="font-bold">Canali di invio disponibili in PCC Desk:</div>
                 <ul className="space-y-1 text-blue-900/90 list-disc pl-4">
                   <li>
@@ -975,9 +1061,21 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     <strong>Microsoft 365 OAuth:</strong> invio diretto dal browser se configurato.
                   </li>
                   <li>
-                    <strong>App Python Windows (scheda "App Python"):</strong> collega il tuo Outlook desktop locale (solo posta lavoro) per invii massivi e automatici.
+                    <strong>Eseguibile Outlook Desktop (scheda &quot;App Python&quot;):</strong> collega il tuo Outlook desktop locale (solo posta lavoro) per invii massivi e automatici.
                   </li>
                 </ul>
+                {onOpenPythonTab && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onOpenPythonTab(emailInput.trim())}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition cursor-pointer"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>Vai alla scheda App Python / Outlook (.EXE)</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

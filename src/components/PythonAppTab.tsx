@@ -13,6 +13,7 @@ import {
   OutlookBridgeHealth,
 } from '../services/outlookBridge';
 import { triggerFileDownload } from '../utils/storage';
+import { createZipBlob } from '../utils/zipBuilder';
 import {
   Download,
   Terminal,
@@ -55,6 +56,9 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
 
   const [testMode, setTestMode] = useState<boolean>(false);
   const [testRecipientEmail, setTestRecipientEmail] = useState<string>(outlookSenderEmail);
+  const [appUrl, setAppUrl] = useState<string>(() =>
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : ''
+  );
 
   const [bridgeChecking, setBridgeChecking] = useState(false);
   const [pingLoading, setPingLoading] = useState(false);
@@ -75,6 +79,7 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
       currentQuarter,
       testMode,
       testRecipientEmail: effectiveTestRecipient,
+      appUrl,
     }
   );
   const exeBuilderCode = generateExeBuilderBat();
@@ -102,8 +107,8 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
     triggerFileDownload(readmeCode, 'README_WINDOWS.txt', 'text/plain;charset=utf-8');
   };
 
-  const handleDownloadDataJson = () => {
-    const json = JSON.stringify(
+  const buildDataJsonString = () =>
+    JSON.stringify(
       {
         orders,
         templates,
@@ -111,6 +116,7 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
         placeholders,
         activeYear: currentYear ?? null,
         activeQuarter: currentQuarter ?? null,
+        webAppUrl: appUrl.trim(),
         testMode,
         testRecipientEmail: effectiveTestRecipient,
         dispatchedKeys: [],
@@ -118,16 +124,21 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
       null,
       2
     );
-    triggerFileDownload(json, 'dati_gestionale.json', 'application/json;charset=utf-8');
+
+  const handleDownloadDataJson = () => {
+    triggerFileDownload(buildDataJsonString(), 'dati_gestionale.json', 'application/json;charset=utf-8');
   };
 
   const handleDownloadAll = () => {
-    handleDownloadPython();
-    setTimeout(handleDownloadExeBuilder, 180);
-    setTimeout(handleDownloadBat, 360);
-    setTimeout(handleDownloadRequirements, 540);
-    setTimeout(handleDownloadDataJson, 720);
-    setTimeout(handleDownloadReadme, 900);
+    const zipBlob = createZipBlob([
+      { name: 'outlook_gestionale_app.py', content: pythonCode },
+      { name: 'crea_eseguibile_exe.bat', content: exeBuilderCode },
+      { name: 'avvia_app_windows.bat', content: batCode },
+      { name: 'requirements.txt', content: reqCode },
+      { name: 'dati_gestionale.json', content: buildDataJsonString() },
+      { name: 'README_WINDOWS.txt', content: readmeCode },
+    ]);
+    triggerFileDownload(zipBlob, 'PCCDesk_Windows_Pack.zip', 'application/zip');
   };
 
   const handleCheckBridge = async () => {
@@ -217,7 +228,7 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
               className="flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-slate-900 bg-blue-400 hover:bg-blue-300 rounded-lg transition shadow-xs cursor-pointer"
             >
               <Download className="w-4 h-4" />
-              <span>Scarica Pacchetto + Builder .EXE</span>
+              <span>Scarica Pacchetto Unico (.ZIP)</span>
             </button>
           </div>
         </div>
@@ -227,10 +238,10 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
           <div className="p-3 bg-slate-800/60 rounded-lg border border-slate-700/60">
             <div className="font-bold text-amber-400 mb-1 flex items-center gap-1.5">
               <Package className="w-3.5 h-3.5" />
-              <span>01. Crea .EXE su Windows (1 clic)</span>
+              <span>01. Estrai lo ZIP &amp; crea .EXE</span>
             </div>
             <p className="text-slate-300 text-[11px]">
-              Metti i file nella stessa cartella ed esegui <code className="text-amber-300">crea_eseguibile_exe.bat</code>: compila <code className="text-amber-300">dist\PCCDesk_Outlook.exe</code> con il JSON già pronto.
+              Fai tasto destro su <code className="text-amber-300">PCCDesk_Windows_Pack.zip</code> → <strong>Estrai tutto</strong>, poi doppio clic su <code className="text-amber-300">crea_eseguibile_exe.bat</code> (rileva Python automaticamente).
             </p>
           </div>
           <div className="p-3 bg-slate-800/60 rounded-lg border border-slate-700/60">
@@ -254,8 +265,24 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
         </div>
       </div>
 
-      {/* Configurazione Test Sicuro + Account Mittente + Verifica Live Ponte */}
+      {/* Configurazione Test Sicuro + Account Mittente + URL Gestionale + Verifica Live Ponte */}
       <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs space-y-4">
+        <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 space-y-1.5">
+          <label className="block text-xs font-bold text-blue-950">
+            URL Interfaccia Completa (aperto automaticamente dall&apos;.EXE con grafica e impostazioni identiche a qui)
+          </label>
+          <p className="text-[11px] text-blue-800">
+            All&apos;avvio su Windows, <code className="font-mono bg-white px-1 rounded">PCCDesk_Outlook.exe</code> apre questa esatta interfaccia in finestra Desktop dedicata (via Edge/Chrome) mantenendo attivo il Ponte Outlook (<code className="font-mono bg-white px-1 rounded">127.0.0.1:5678</code>).
+          </p>
+          <input
+            type="url"
+            value={appUrl}
+            onChange={(e) => setAppUrl(e.target.value)}
+            placeholder="https://..."
+            className="w-full px-3 py-2 text-xs font-mono border border-blue-200 rounded-lg bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+          />
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="space-y-2">
             <label className="block text-xs font-bold text-slate-900">
@@ -275,10 +302,10 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
 
           <div className="space-y-2">
             <label className="block text-xs font-bold text-slate-900">
-              Email Destinatario per Test Reale (pulsante &quot;Invia 1 Mail di Prova&quot;)
+              Email Destinatario per Test Reale (opzionale)
             </label>
             <p className="text-[11px] text-slate-500">
-              Quando la Modalità Test è attiva, eventuali invii singoli vengono reindirizzati solo a questo indirizzo.
+              Indirizzo opzionale usato solo dal pulsante manuale &quot;Invia 1 Mail di Prova&quot; nel motore Outlook.
             </p>
             <input
               type="email"

@@ -79,6 +79,7 @@ interface OrdersTabProps {
   onDeleteMultipleOrders?: (orderIds: string[]) => void;
   onRestoreOrders?: (orderIds: string[]) => void;
   onPermanentDeleteOrders?: (orderIds: string[]) => void;
+  onEmptyAllOrders?: () => void;
   onEditOrder: (order: Order) => void;
   onOpenSendEmail: (order: Order) => void;
   onOpenDetailModal?: (order: Order) => void;
@@ -111,6 +112,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   onDeleteMultipleOrders,
   onRestoreOrders,
   onPermanentDeleteOrders,
+  onEmptyAllOrders,
   onEditOrder,
   onOpenSendEmail,
   onOpenDetailModal,
@@ -121,6 +123,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   onUndo,
   openImportTrigger = 0,
 }) => {
+  const [confirmEmptyDb, setConfirmEmptyDb] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [materialFilter, setMaterialFilter] = useState<'all' | 'lavorabili' | 'mancante' | 'completo'>('all');
   const [rowStatusFilter, setRowStatusFilter] = useState<'all' | 'incorso' | 'completati' | 'inlavorazione' | 'in_attesa' | 'annullati'>('all');
@@ -1600,8 +1603,50 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                 </span>
               )}
             </button>
+
+            {onEmptyAllOrders && (orders.length > 0 || trashedOrders.length > 0) && (
+              <button
+                type="button"
+                onClick={() => setConfirmEmptyDb((v) => !v)}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100 transition cursor-pointer"
+                title="Svuota completamente tutti gli ordini (esempio o vecchi) dal database"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                <span>Svuota Database</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {confirmEmptyDb && onEmptyAllOrders && (
+          <div className="pt-2.5 border-t border-rose-200/80 flex flex-wrap items-center justify-between gap-2 bg-rose-50/90 -mx-1 px-3 py-2.5 rounded-lg border border-rose-200">
+            <div className="flex items-center gap-2 text-xs font-semibold text-rose-950">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>
+                Vuoi svuotare definitivamente tutti gli ordini ({orders.length + trashedOrders.length} totali) e i log invio dal database per ripartire da zero?
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmEmptyDb(false)}
+                className="px-3 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmEmptyDb(false);
+                  onEmptyAllOrders();
+                }}
+                className="px-3 py-1 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition cursor-pointer"
+              >
+                Conferma Svuota Database
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Multi-row selection action bar */}
         {selectedOrderIds.size > 0 && (
@@ -3575,7 +3620,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
       {/* Delete Confirmation Modal (Single / Multi-Select / Clear Quarter) */}
       {deleteConfirm && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             <div className="p-5 border-b border-slate-100 bg-rose-50/70 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -3658,7 +3703,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
       {/* Cestino (Trash Bin) Modal */}
       {isTrashModalOpen && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-3xl w-full overflow-hidden flex flex-col max-h-[88vh] animate-in fade-in zoom-in-95 duration-150">
             {/* Header */}
             <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-3">
@@ -3948,7 +3993,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
       {/* Rollover Confirmation Modal */}
       {rolloverConfirm && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             <div className="p-5 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between">
               <div className="flex items-center gap-2.5">

@@ -5,6 +5,7 @@ export interface PythonGeneratorOptions {
   currentQuarter?: string;
   testMode?: boolean;
   testRecipientEmail?: string;
+  appUrl?: string;
 }
 
 export const generatePythonAppCode = (
@@ -24,6 +25,7 @@ export const generatePythonAppCode = (
   const defaultTestRecipientLiteral = JSON.stringify((options.testRecipientEmail || outlookSenderEmail || '').trim());
   const activeYearLiteral = typeof options.currentYear === 'number' ? String(options.currentYear) : 'None';
   const activeQuarterLiteral = options.currentQuarter ? JSON.stringify(options.currentQuarter) : 'None';
+  const webAppUrlLiteral = JSON.stringify((options.appUrl || '').trim());
 
   return `"""
 ================================================================================
@@ -55,6 +57,8 @@ import html as html_lib
 import time
 import datetime
 import threading
+import subprocess
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -79,6 +83,7 @@ DEFAULT_TEST_MODE = ${defaultTestModeLiteral}
 DEFAULT_TEST_RECIPIENT = ${defaultTestRecipientLiteral}
 ACTIVE_YEAR = ${activeYearLiteral}
 ACTIVE_QUARTER = ${activeQuarterLiteral}
+WEB_APP_URL = ${webAppUrlLiteral}
 
 DEFAULT_ORDERS = json.loads(${jsonOrders})
 
@@ -90,6 +95,54 @@ DEFAULT_PLACEHOLDERS = json.loads(${jsonPlaceholders})
 
 DATA_LOCK = threading.Lock()
 GUI_INSTANCE = None
+
+
+def open_desktop_webapp(url):
+    target_url = str(url or "").strip()
+    if not target_url or not target_url.startswith(("http://", "https://")):
+        return False, "URL web gestionale non valido o non impostato."
+
+    def _find_browser_paths():
+        pf = os.environ.get("ProgramFiles", r"C:\\Program Files")
+        pf86 = os.environ.get("ProgramFiles(x86)", r"C:\\Program Files (x86)")
+        la = os.environ.get("LocalAppData", "")
+        chrome_paths = [
+            os.path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(la, "Google", "Chrome", "Application", "chrome.exe"),
+        ]
+        edge_paths = [
+            os.path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+            os.path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+            os.path.join(la, "Microsoft", "Edge", "Application", "msedge.exe"),
+        ]
+        prefer_chrome = False
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice"
+            ) as k:
+                prog_id, _ = winreg.QueryValueEx(k, "ProgId")
+                if "chrome" in str(prog_id).lower():
+                    prefer_chrome = True
+        except Exception:
+            pass
+        ordered = (chrome_paths + edge_paths) if prefer_chrome else (edge_paths + chrome_paths)
+        return [p for p in ordered if p and os.path.exists(p)]
+
+    for exe_path in _find_browser_paths():
+        try:
+            subprocess.Popen([exe_path, f"--app={target_url}"], close_fds=True)
+            return True, f"Finestra Desktop avviata tramite {os.path.basename(exe_path)}"
+        except Exception:
+            continue
+
+    try:
+        webbrowser.open(target_url)
+        return True, "Aperta nel browser predefinito"
+    except Exception as e:
+        return False, str(e)
 
 
 def init_environment():
@@ -115,6 +168,7 @@ def init_environment():
                 "placeholders": DEFAULT_PLACEHOLDERS,
                 "activeYear": ACTIVE_YEAR,
                 "activeQuarter": ACTIVE_QUARTER,
+                "webAppUrl": WEB_APP_URL,
                 "testMode": DEFAULT_TEST_MODE,
                 "testRecipientEmail": DEFAULT_TEST_RECIPIENT,
                 "dispatchedKeys": []
@@ -139,6 +193,8 @@ def load_data():
                     data["testMode"] = DEFAULT_TEST_MODE
                 if "testRecipientEmail" not in data:
                     data["testRecipientEmail"] = DEFAULT_TEST_RECIPIENT
+                if "webAppUrl" not in data:
+                    data["webAppUrl"] = WEB_APP_URL
                 return data
         except Exception as e:
             print(f"Errore caricamento {DATA_FILE}: {e}")
@@ -149,6 +205,7 @@ def load_data():
                 "placeholders": DEFAULT_PLACEHOLDERS,
                 "activeYear": ACTIVE_YEAR,
                 "activeQuarter": ACTIVE_QUARTER,
+                "webAppUrl": WEB_APP_URL,
                 "testMode": DEFAULT_TEST_MODE,
                 "testRecipientEmail": DEFAULT_TEST_RECIPIENT,
                 "dispatchedKeys": []
@@ -988,9 +1045,21 @@ class PCCDeskGUI(tk.Tk):
         global GUI_INSTANCE
         super().__init__()
         GUI_INSTANCE = self
-        self.title("PCC Desk - Automazione Programma Outlook & Scheduler")
-        self.geometry("1220x780")
-        self.minsize(980, 640)
+        self.title("PCC Desk - Gestionale & Motore Microsoft Outlook")
+        self.geometry("1180x760")
+        self.minsize(960, 620)
+        self.configure(bg="#f8fafc")
+
+        try:
+            style = ttk.Style(self)
+            style.theme_use("clam")
+            style.configure("TNotebook", background="#f8fafc", borderwidth=0)
+            style.configure("TNotebook.Tab", padding=[14, 7], font=("Segoe UI", 9, "bold"), background="#e2e8f0", foreground="#334155")
+            style.map("TNotebook.Tab", background=[("selected", "#ffffff")], foreground=[("selected", "#1d4ed8")])
+            style.configure("Treeview", rowheight=26, font=("Segoe UI", 9), background="#ffffff", fieldbackground="#ffffff")
+            style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"), background="#f1f5f9", foreground="#0f172a")
+        except Exception:
+            pass
 
         self.data = load_data()
         self.orders = self.data.get("orders", [])
@@ -1004,6 +1073,7 @@ class PCCDeskGUI(tk.Tk):
         self.test_mode_enabled = tk.BooleanVar(value=bool(self.data.get("testMode", DEFAULT_TEST_MODE)))
         self.sender_var = tk.StringVar(value=TARGET_OUTLOOK_SENDER)
         self.test_recipient_var = tk.StringVar(value=self.data.get("testRecipientEmail", DEFAULT_TEST_RECIPIENT))
+        self.web_app_url_var = tk.StringVar(value=self.data.get("webAppUrl", WEB_APP_URL))
 
         self.bridge_server = start_local_bridge()
         self.setup_ui()
@@ -1011,6 +1081,18 @@ class PCCDeskGUI(tk.Tk):
         self.refresh_accounts_dropdown()
         self.update_mode_banner()
         threading.Thread(target=self.scheduler_loop, daemon=True).start()
+        if self.web_app_url_var.get().strip():
+            self.after(350, self.launch_identical_webapp)
+
+    def launch_identical_webapp(self):
+        url = self.web_app_url_var.get().strip()
+        if url:
+            self.data["webAppUrl"] = url
+            save_data(self.data)
+        ok, msg = open_desktop_webapp(url)
+        self.log_gui(f"Finestra Gestionale Completo: {msg}")
+        if not ok:
+            messagebox.showwarning("URL Web App", msg)
 
     def setup_ui(self):
         header = tk.Frame(self, bg="#0f172a", height=64)
@@ -1034,6 +1116,25 @@ class PCCDeskGUI(tk.Tk):
             bg="#0f172a"
         )
         self.status_lbl.pack(side=tk.RIGHT, padx=18)
+
+        webapp_bar = tk.Frame(self, bg="#1e293b", pady=8, padx=14)
+        webapp_bar.pack(fill=tk.X)
+        tk.Button(
+            webapp_bar,
+            text="Apri Finestra Gestionale PCC Desk (Grafica e Impostazioni Complete)",
+            command=self.launch_identical_webapp,
+            bg="#2563eb",
+            fg="#ffffff",
+            activebackground="#1d4ed8",
+            activeforeground="#ffffff",
+            relief=tk.FLAT,
+            padx=12,
+            pady=5,
+            font=("Segoe UI", 9, "bold"),
+            cursor="hand2"
+        ).pack(side=tk.LEFT)
+        tk.Label(webapp_bar, text="URL Gestionale:", font=("Segoe UI", 8, "bold"), bg="#1e293b", fg="#94a3b8").pack(side=tk.LEFT, padx=(14, 6))
+        tk.Entry(webapp_bar, textvariable=self.web_app_url_var, width=54, font=("Consolas", 8), bg="#0f172a", fg="#e2e8f0", insertbackground="#ffffff", relief=tk.FLAT).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         self.mode_banner = tk.Frame(self, bg="#fef3c7", pady=6, padx=14)
         self.mode_banner.pack(fill=tk.X)
@@ -1061,7 +1162,7 @@ class PCCDeskGUI(tk.Tk):
         tk.Label(sender_bar, text="Account Mittente Outlook:", font=("Segoe UI", 9, "bold"), bg="#eff6ff", fg="#1e3a8a").pack(side=tk.LEFT)
         self.sender_combo = ttk.Combobox(sender_bar, textvariable=self.sender_var, width=30)
         self.sender_combo.pack(side=tk.LEFT, padx=6)
-        tk.Button(sender_bar, text="Rileva Account", command=self.refresh_accounts_dropdown, bg="#ffffff").pack(side=tk.LEFT, padx=4)
+        tk.Button(sender_bar, text="Rileva Account", command=self.refresh_accounts_dropdown, bg="#ffffff", relief=tk.SOLID, bd=1).pack(side=tk.LEFT, padx=4)
         tk.Label(sender_bar, text="Email Test:", font=("Segoe UI", 9, "bold"), bg="#eff6ff", fg="#1e3a8a").pack(side=tk.LEFT, padx=(12, 4))
         tk.Entry(sender_bar, textvariable=self.test_recipient_var, width=28, font=("Consolas", 9)).pack(side=tk.LEFT, padx=4)
         tk.Checkbutton(sender_bar, text="Scheduler 30s Attivo", variable=self.scheduler_enabled, bg="#eff6ff", font=("Segoe UI", 9)).pack(side=tk.RIGHT)
@@ -1073,9 +1174,9 @@ class PCCDeskGUI(tk.Tk):
         self.tab_templates = tk.Frame(self.notebook, bg="#f8fafc")
         self.tab_automation = tk.Frame(self.notebook, bg="#f8fafc")
 
-        self.notebook.add(self.tab_orders, text=" Ordini ")
+        self.notebook.add(self.tab_orders, text=" Ordini (Locale) ")
         self.notebook.add(self.tab_templates, text=" Modelli & Segnalibri ")
-        self.notebook.add(self.tab_automation, text=" Automazione, Test & Diagnostica ")
+        self.notebook.add(self.tab_automation, text=" Motore Outlook, Scheduler & Diagnostica ")
 
         self.build_orders_tab()
         self.build_templates_tab()
@@ -1407,6 +1508,14 @@ class PCCDeskGUI(tk.Tk):
         dlg = tk.Toplevel(self)
         dlg.title(f"Invia via Programma Outlook - {clean_comune_name(order.get('nomeComune'))}")
         dlg.geometry("540x360")
+        dlg.transient(self)
+        dlg.lift()
+        dlg.focus_force()
+        try:
+            dlg.attributes("-topmost", True)
+            dlg.after(150, lambda: dlg.attributes("-topmost", False))
+        except Exception:
+            pass
         email_str = "; ".join(order.get("emails") or [])
         tk.Label(dlg, text=f"Destinatario reale: {email_str}", font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=15, pady=(10, 2))
         if self.test_mode_enabled.get():
@@ -1448,6 +1557,7 @@ class PCCDeskGUI(tk.Tk):
         self.active_year = self.data.get("activeYear", ACTIVE_YEAR)
         self.active_quarter = self.data.get("activeQuarter", ACTIVE_QUARTER)
         self.dispatched_keys = set(self.data.get("dispatchedKeys", []))
+        self.web_app_url_var.set(self.data.get("webAppUrl", WEB_APP_URL))
         self.test_mode_enabled.set(bool(self.data.get("testMode", DEFAULT_TEST_MODE)))
         self.test_recipient_var.set(self.data.get("testRecipientEmail", DEFAULT_TEST_RECIPIENT))
         self.update_mode_banner()
@@ -1456,128 +1566,249 @@ class PCCDeskGUI(tk.Tk):
 
 
 if __name__ == "__main__":
-    init_environment()
-    app = PCCDeskGUI()
-    app.mainloop()
+    try:
+        init_environment()
+        app = PCCDeskGUI()
+        app.mainloop()
+    except Exception as exc:
+        import traceback
+        err_text = traceback.format_exc()
+        try:
+            with open(os.path.join(APP_DIR, "errore_avvio.log"), "w", encoding="utf-8") as ef:
+                ef.write(err_text)
+        except Exception:
+            pass
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(
+                0,
+                f"Errore avvio PCC Desk:\\n{exc}\\n\\nDettagli salvati in errore_avvio.log",
+                "Errore PCC Desk",
+                0x10
+            )
+        except Exception:
+            print(err_text)
 `;
 };
 
+const toWindowsCrlf = (text: string): string => text.replace(/\r?\n/g, '\r\n');
+
+const WINDOWS_PYTHON_FINDER_BAT = `set "PY_EXE="
+set "PY_ARGS="
+
+where py >nul 2>&1
+if not errorlevel 1 (
+    py -3 -c "import sys; sys.exit(0)" >nul 2>&1
+    if not errorlevel 1 (
+        for /f "delims=" %%I in ('py -3 -c "import sys; print(sys.executable)" 2^>nul') do set "PY_EXE=%%I"
+    )
+)
+
+if not defined PY_EXE (
+    for /f "delims=" %%P in ('where python 2^>nul') do (
+        echo %%P | find /i "WindowsApps" >nul
+        if errorlevel 1 (
+            "%%P" -c "import sys; sys.exit(0)" >nul 2>&1
+            if not errorlevel 1 if not defined PY_EXE set "PY_EXE=%%P"
+        )
+    )
+)
+
+if not defined PY_EXE (
+    for /d %%D in ("%LocalAppData%\\Programs\\Python\\Python3*" "%ProgramFiles%\\Python3*" "C:\\Python3*") do (
+        if exist "%%D\\python.exe" (
+            "%%D\\python.exe" -c "import sys; sys.exit(0)" >nul 2>&1
+            if not errorlevel 1 if not defined PY_EXE set "PY_EXE=%%D\\python.exe"
+        )
+    )
+)`;
+
 export const generateExeBuilderBat = (): string => {
-  return `@echo off
-chcp 65001 > nul
+  return toWindowsCrlf(`@echo off
+setlocal EnableDelayedExpansion
+pushd "%~dp0"
 title PCC Desk - Compilatore Eseguibile Windows (.EXE)
 
 echo ==============================================================================
 echo  PCC Desk: Creazione Eseguibile Standalone Windows (PCCDesk_Outlook.exe)
 echo  Developed by Andrea Piredda
 echo ==============================================================================
+echo Cartella corrente: %CD%
 echo.
 
-python --version >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [ERRORE] Python non risulta installato o nel PATH di Windows.
-    echo Installa Python 3.10+ da https://www.python.org/downloads/ (spunta "Add Python to PATH").
+if not exist "outlook_gestionale_app.py" (
+    echo [ERRORE] File "outlook_gestionale_app.py" non trovato in questa cartella!
+    echo Assicurati di aver estratto TUTTI i file dello ZIP nella stessa cartella.
+    echo.
     pause
+    popd
     exit /b 1
 )
 
-echo [1/4] Installazione / verifica librerie (pywin32 e pyinstaller)...
-pip install --upgrade pywin32 pyinstaller --quiet
-if %errorlevel% neq 0 (
-    echo [ERRORE] Impossibile installare pywin32 o pyinstaller.
+echo [1/4] Ricerca di Python 3 su questo PC...
+${WINDOWS_PYTHON_FINDER_BAT}
+
+if not defined PY_EXE (
+    echo.
+    echo [ATTENZIONE] Python 3 non risulta installato su questo PC.
+    echo.
+    where winget >nul 2>&1
+    if not errorlevel 1 (
+        set /p DO_WINGET="Vuoi installare Python 3.12 automaticamente tramite winget? (S/N): "
+        if /i "!DO_WINGET!"=="S" (
+            echo Installazione Python 3.12 in corso...
+            winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
+            ${WINDOWS_PYTHON_FINDER_BAT}
+        )
+    )
+)
+
+if not defined PY_EXE (
+    echo.
+    echo [ERRORE] Impossibile trovare Python 3 attivo.
+    echo Scarica e installa Python 3 da: https://www.python.org/downloads/
+    echo IMPORTANTE: Durante il setup spunta "Add Python to PATH".
+    echo Dopo l'installazione, riavvia questo file Crea .EXE.
+    echo.
     pause
+    popd
     exit /b 1
 )
 
-echo [2/4] Compilazione eseguibile PCCDesk_Outlook.exe in corso...
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name "PCCDesk_Outlook" --hidden-import=win32com --hidden-import=win32com.client --hidden-import=pythoncom --hidden-import=pywintypes --hidden-import=win32timezone --collect-all win32com outlook_gestionale_app.py
-if %errorlevel% neq 0 (
-    echo [ERRORE] Compilazione PyInstaller fallita.
+echo Trovato Python: "%PY_EXE%"
+echo.
+
+echo [2/4] Installazione / aggiornamento librerie (pywin32 e pyinstaller)...
+"%PY_EXE%" -m pip install --upgrade pywin32 pyinstaller
+if errorlevel 1 (
+    echo.
+    echo [ERRORE] Installazione dipendenze pip fallita. Verifica connessione internet.
+    echo.
     pause
+    popd
     exit /b 1
 )
+echo.
 
-echo [3/4] Copia configurazione dati_gestionale.json accanto all'eseguibile...
+echo [3/4] Compilazione eseguibile PCCDesk_Outlook.exe in corso (attendere)...
+"%PY_EXE%" -m PyInstaller --noconfirm --clean --onefile --windowed --name "PCCDesk_Outlook" --hidden-import=win32com --hidden-import=win32com.client --hidden-import=pythoncom --hidden-import=pywintypes --hidden-import=win32timezone --collect-all win32com outlook_gestionale_app.py
+if errorlevel 1 (
+    echo.
+    echo [ERRORE] Compilazione PyInstaller fallita. Controlla i messaggi sopra.
+    echo.
+    pause
+    popd
+    exit /b 1
+)
+echo.
+
+echo [4/4] Copia configurazione dati_gestionale.json nella cartella dist...
 if exist "dati_gestionale.json" (
     copy /Y "dati_gestionale.json" "dist\\dati_gestionale.json" >nul
 )
 
-echo [4/4] COMPLETATO!
+echo ==============================================================================
+echo  COMPLETATO CON SUCCESSO!
+echo ==============================================================================
+echo L'eseguibile pronto si trova in:
+echo   %CD%\\dist\\PCCDesk_Outlook.exe
 echo.
-echo Il tuo eseguibile pronto per il test si trova in:
+echo Assicurati che Microsoft Outlook Desktop sia aperto, poi avvia:
 echo   dist\\PCCDesk_Outlook.exe
 echo.
-echo NOTA: Assicurati che Microsoft Outlook Desktop sia aperto, poi avvia:
-echo   dist\\PCCDesk_Outlook.exe
-echo.
-explorer dist
+if exist "dist" start "" explorer "dist"
 pause
-`;
+popd
+exit /b 0
+`);
 };
 
 export const generateBatRunner = (): string => {
-  return `@echo off
-chcp 65001 > nul
+  return toWindowsCrlf(`@echo off
+setlocal EnableDelayedExpansion
+pushd "%~dp0"
 title PCC Desk - Automazione Programma Outlook Windows
 
 echo ==============================================================================
 echo  PCC Desk: Avvio Scheduler & Ponte Outlook Desktop (Windows)
 echo  Developed by Andrea Piredda
 echo ==============================================================================
+echo Cartella corrente: %CD%
 echo.
 
-python --version >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [ERRORE] Python non risulta installato o nel PATH.
-    echo Scarica Python da https://www.python.org/downloads/ con "Add Python to PATH".
+if not exist "outlook_gestionale_app.py" (
+    echo [ERRORE] File "outlook_gestionale_app.py" non trovato in questa cartella!
+    echo Assicurati di aver estratto TUTTI i file dello ZIP nella stessa cartella.
+    echo.
     pause
-    exit /b
+    popd
+    exit /b 1
+)
+
+${WINDOWS_PYTHON_FINDER_BAT}
+
+if not defined PY_EXE (
+    echo [ERRORE] Python 3 non risulta installato su questo PC.
+    echo Scarica Python da: https://www.python.org/downloads/ (spunta "Add Python to PATH").
+    echo.
+    pause
+    popd
+    exit /b 1
 )
 
 echo [1/2] Verifica dipendenze (pywin32)...
-pip install -r requirements.txt --quiet
+"%PY_EXE%" -m pip install pywin32 --quiet
+if errorlevel 1 (
+    echo [AVVISO] Impossibile verificare/installare pywin32 tramite pip.
+)
 
 echo [2/2] Avvio finestra PCC Desk + Ponte locale Outlook (http://127.0.0.1:5678)...
-python outlook_gestionale_app.py
-
-if %errorlevel% neq 0 (
+"%PY_EXE%" outlook_gestionale_app.py
+if errorlevel 1 (
     echo.
-    echo [ATTENZIONE] Chiusura con errore.
+    echo [ATTENZIONE] L'applicazione si e' chiusa con un errore. Controlla anche errore_avvio.log.
+    echo.
     pause
 )
-`;
+popd
+exit /b 0
+`);
 };
 
 export const generateRequirementsTxt = (): string => {
-  return `# Dipendenze per PCC Desk Windows Outlook Desktop Automation & Build EXE
+  return toWindowsCrlf(`# Dipendenze per PCC Desk Windows Outlook Desktop Automation & Build EXE
 pywin32>=306
 pyinstaller>=6.0
-`;
+`);
 };
 
 export const generateReadmeTxt = (): string => {
-  return `================================================================================
+  return toWindowsCrlf(`================================================================================
 PCC Desk - ESEGUIBILE WINDOWS (.EXE) PER MICROSOFT OUTLOOK DESKTOP
 Developed by Andrea Piredda
 ================================================================================
 
-1. CREAZIONE DELL'ESEGUIBILE (.EXE) SU WINDOWS (1 CLIC):
-   - Metti nella stessa cartella: outlook_gestionale_app.py, crea_eseguibile_exe.bat,
-     requirements.txt e dati_gestionale.json.
-   - Fai doppio clic su "crea_eseguibile_exe.bat".
-   - Al termine trovi l'eseguibile autonomo nella cartella "dist":
+1. ESTRAZIONE & CREAZIONE DELL'ESEGUIBILE (.EXE) SU WINDOWS:
+   - Se hai scaricato "PCCDesk_Windows_Pack.zip", fai clic destro -> "Estrai tutto..."
+     in una cartella del tuo PC (es. Desktop\\PCCDesk).
+   - NON avviare i file .bat dall'interno del file ZIP senza prima averlo estratto!
+   - Nella cartella estratta fai doppio clic su "crea_eseguibile_exe.bat".
+   - Lo script rileva automaticamente Python (o ti propone di installarlo con winget),
+     installa pywin32 + pyinstaller e crea dentro "dist":
        dist\\PCCDesk_Outlook.exe  (insieme a dist\\dati_gestionale.json)
 
 2. AVVIO E UTILIZZO NORMALE CON MICROSOFT OUTLOOK:
    - Apri Microsoft Outlook Desktop sul tuo PC Windows.
    - Avvia "dist\\PCCDesk_Outlook.exe".
-   - L'applicazione si avvia direttamente in MODALITÀ OPERATIVA NORMALE:
-     * Puoi testare subito con le tue email interne configurate negli ordini
-       o usare il Ponte Locale dal browser (http://127.0.0.1:5678).
-     * Nella scheda "Automazione, Test & Diagnostica" hai sempre a disposizione:
-       - "1. Diagnostica Sistema & Outlook" per verificare account e COM.
-       - "2. Simula Regole (Dry-Run)" se vuoi un'anteprima senza invii.
-       - Pulsanti "Esegui Regole Adesso (Crea Bozze / Invia con Outlook)" e
-         lo "Scheduler 30s Attivo" per le regole automatiche.
-`;
+   - All'avvio il programma:
+     * Apre automaticamente la finestra desktop di PCC Desk con la STESSA GRAFICA
+       e tutte le impostazioni (Ordini, Regole, Modelli, Drive, Cloud) collegata
+       al tuo PC tramite il Ponte Locale http://127.0.0.1:5678.
+     * Avvia in parallelo il Motore Outlook + Scheduler 30s in MODALITA OPERATIVA
+       NORMALE, pronto per bozze e invii tramite il tuo account Outlook Desktop.
+   - Nella finestra motore Outlook hai anche:
+     * Pulsante "Apri Finestra Gestionale PCC Desk" per riaprire l'interfaccia web.
+     * Scheda "Motore Outlook, Scheduler & Diagnostica" con Diagnostica Sistema,
+       Simulazione Dry-Run ed Esegui Regole Adesso.
+`);
 };

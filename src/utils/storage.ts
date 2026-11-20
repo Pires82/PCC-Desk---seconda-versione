@@ -1,5 +1,5 @@
 import { Order, EmailTemplate, AutomationRule, EmailLog, PlaceholderDefinition, DriveSyncTarget, SecurityConfig, QueuedEmail } from '../types';
-import { INITIAL_ORDERS, INITIAL_TEMPLATES, INITIAL_RULES, INITIAL_LOGS } from '../data/initialData';
+import { INITIAL_TEMPLATES, INITIAL_RULES } from '../data/initialData';
 import { DEFAULT_PLACEHOLDERS } from './emailRenderer';
 
 const STORAGE_KEYS = {
@@ -68,10 +68,10 @@ export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
 export const loadOrders = (): Order[] => {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.ORDERS);
-    return data ? JSON.parse(data) : INITIAL_ORDERS;
+    return data ? JSON.parse(data) : [];
   } catch (e) {
     console.error('Failed to load orders', e);
-    return INITIAL_ORDERS;
+    return [];
   }
 };
 
@@ -122,10 +122,10 @@ export const saveRules = (rules: AutomationRule[]): void => {
 export const loadLogs = (): EmailLog[] => {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.LOGS);
-    return data ? JSON.parse(data) : INITIAL_LOGS;
+    return data ? JSON.parse(data) : [];
   } catch (e) {
     console.error('Failed to load logs', e);
-    return INITIAL_LOGS;
+    return [];
   }
 };
 
@@ -378,8 +378,8 @@ export const exportOrdersAsCSV = (orders: Order[]): string => {
   return [headers.join(';'), ...rows].join('\r\n');
 };
 
-export const triggerFileDownload = (content: string, filename: string, mimeType: string = 'text/plain;charset=utf-8'): void => {
-  const blob = new Blob([content], { type: mimeType });
+export const triggerFileDownload = (content: string | Blob, filename: string, mimeType: string = 'text/plain;charset=utf-8'): void => {
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

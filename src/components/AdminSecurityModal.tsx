@@ -54,8 +54,10 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   const [newPassepartout, setNewPassepartout] = useState('');
   const [confirmNewPassepartout, setConfirmNewPassepartout] = useState('');
 
-  // Lock control
+  // Lock control & inline confirmations
   const [lockReason, setLockReason] = useState(securityConfig.lockReason || '');
+  const [confirmDisablePwd, setConfirmDisablePwd] = useState(false);
+  const [confirmEmergencyLock, setConfirmEmergencyLock] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -70,6 +72,8 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       setNewPassepartout('');
       setConfirmNewPassepartout('');
       setLockReason(securityConfig.lockReason || '');
+      setConfirmDisablePwd(false);
+      setConfirmEmergencyLock(false);
       setStatusMessage(null);
     }
   }, [isOpen, googleAdminVerified, securityConfig.lockReason]);
@@ -163,9 +167,6 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   };
 
   const handleDisableAccessPassword = () => {
-    if (!confirm('Vuoi disattivare la richiesta password di accesso all\'apertura del programma?')) {
-      return;
-    }
     onSaveSecurityConfig({
       ...securityConfig,
       adminEmail: MASTER_ADMIN_EMAIL,
@@ -173,6 +174,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       updatedAt: new Date().toISOString(),
       updatedBy: MASTER_ADMIN_EMAIL,
     });
+    setConfirmDisablePwd(false);
     setStatusMessage({ type: 'ok', text: 'Password di accesso disattivata.' });
   };
 
@@ -211,14 +213,6 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       });
       return;
     }
-    if (
-      lock &&
-      !confirm(
-        `ATTENZIONE: Vuoi BLOCCARE immediatamente PCC Desk e tutti i dati?\n\nSolo ${MASTER_ADMIN_EMAIL} con il Passpartout potrà sbloccarlo.`
-      )
-    ) {
-      return;
-    }
     const nowStr = `${new Date().toLocaleDateString('it-IT')} ${new Date().toLocaleTimeString('it-IT', {
       hour: '2-digit',
       minute: '2-digit',
@@ -235,6 +229,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       },
       lock
     );
+    setConfirmEmergencyLock(false);
     if (lock) {
       onClose();
     } else {
@@ -243,7 +238,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
         <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
@@ -442,7 +437,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                     </p>
                   </div>
                   {securityConfig.accessPasswordEnabled && (
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <button
                         type="button"
                         onClick={() => {
@@ -453,13 +448,32 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                       >
                         Blocca Schermo Ora
                       </button>
-                      <button
-                        type="button"
-                        onClick={handleDisableAccessPassword}
-                        className="px-2.5 py-1 text-[11px] font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-md cursor-pointer"
-                      >
-                        Disattiva
-                      </button>
+                      {!confirmDisablePwd ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDisablePwd(true)}
+                          className="px-2.5 py-1 text-[11px] font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-md cursor-pointer"
+                        >
+                          Disattiva
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleDisableAccessPassword}
+                            className="px-2.5 py-1 text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-md cursor-pointer"
+                          >
+                            Conferma Disattiva
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDisablePwd(false)}
+                            className="px-2 py-1 text-[11px] font-semibold bg-white text-slate-600 border border-slate-300 rounded-md cursor-pointer"
+                          >
+                            Annulla
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -591,14 +605,36 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
 
                 <div className="flex items-center gap-3 flex-wrap">
                   {!securityConfig.isLocked ? (
-                    <button
-                      type="button"
-                      onClick={() => handleToggleEmergencyLock(true)}
-                      className="flex items-center gap-1.5 px-4 py-2 bg-rose-700 hover:bg-rose-800 text-white font-bold rounded-lg transition shadow-xs cursor-pointer"
-                    >
-                      <Lock className="w-4 h-4" />
-                      <span>BLOCCA TUTTO ORA</span>
-                    </button>
+                    !confirmEmergencyLock ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmEmergencyLock(true)}
+                        className="flex items-center gap-1.5 px-4 py-2 bg-rose-700 hover:bg-rose-800 text-white font-bold rounded-lg transition shadow-xs cursor-pointer"
+                      >
+                        <Lock className="w-4 h-4" />
+                        <span>BLOCCA TUTTO ORA</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2 flex-wrap bg-rose-100/80 border border-rose-300 px-3 py-2 rounded-lg">
+                        <span className="text-xs font-bold text-rose-950">
+                          Confermi blocco totale ({MASTER_ADMIN_EMAIL})?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleEmergencyLock(true)}
+                          className="px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold rounded-md cursor-pointer"
+                        >
+                          Sì, Blocca Ora
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmEmergencyLock(false)}
+                          className="px-2.5 py-1.5 bg-white text-slate-700 border border-slate-300 text-xs font-semibold rounded-md cursor-pointer"
+                        >
+                          Annulla
+                        </button>
+                      </div>
+                    )
                   ) : (
                     <button
                       type="button"
