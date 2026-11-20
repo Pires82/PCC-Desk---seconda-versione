@@ -68,6 +68,8 @@ import {
   saveSetupCompleted,
   loadSharedWorkEmail,
   saveSharedWorkEmail,
+  loadQueuedEmails,
+  saveQueuedEmails,
 } from './utils/storage';
 import {
   Order,
@@ -84,6 +86,7 @@ import {
 import {
   cleanComuneName,
   advanceYearRange,
+  buildQueueItemsForRules,
 } from './utils/emailRenderer';
 import { isVerifiedGoogleAdmin, MASTER_ADMIN_EMAIL } from './utils/security';
 import { Navbar, ActiveTab } from './components/Navbar';
@@ -111,7 +114,9 @@ import {
   checkServiceCoversYear,
   determineTargetQuarterFromAcquisition,
   createCleanMaterial,
-  stripArretratiFromYearRange,
+  createPeriodOrderSequenceState,
+  allocateNextPeriodOrderId,
+  prepareNonDestructiveRolloverOrders,
 } from './utils/rolloverEngine';
 
 export default function App() {
@@ -139,7 +144,8 @@ export default function App() {
   });
   const hasUnlockedSessionRef = useRef<boolean>(false);
 
-  const [queuedEmails, setQueuedEmails] = useState<QueuedEmail[]>([]);
+  const [queuedEmails, setQueuedEmails] = useState<QueuedEmail[]>(() => loadQueuedEmails());
+  const [autoSchedulerEnabled, setAutoSchedulerEnabled] = useState<boolean>(true);
   const [outlookSenderEmail, setOutlookSenderEmail] = useState<string>(() => loadOutlookSenderEmail());
 
   // Undo History Stack (for Ctrl+Z & Undo button)
@@ -165,6 +171,7 @@ export default function App() {
   const cloudRuleIdsRef = useRef<Set<string>>(new Set());
   const cloudLogIdsRef = useRef<Set<string>>(new Set());
   const cloudPlaceholderIdsRef = useRef<Set<string>>(new Set());
+  const hadCloudPlaceholdersRef = useRef<boolean>(false);
   const cloudDriveTargetIdsRef = useRef<Set<string>>(new Set());
   const cloudSecurityExistsRef = useRef<boolean>(false);
 
@@ -229,6 +236,77 @@ export default function App() {
   useEffect(() => {
     saveOutlookSenderEmail(outlookSenderEmail);
   }, [outlookSenderEmail]);
+
+  useEffect(() => {
+    saveQueuedEmails(queuedEmails);
+  }, [queuedEmails]);
+
+  const driveSyncOrders = useMemo(
+    () => activeOrders.filter((o) => (o.annoCompetenza || currentYear) === currentYear),
+    [activeOrders, currentYear]
+  );
+
+  const scanRulesIntoQueueGlobal = useCallback(
+    (options?: { ignoreScheduleDate?: boolean }): QueuedEmail[] => {
+      const added = buildQueueItemsForRules({
+        rules,
+        templates,
+        orders: activeOrders,
+        existingQueue: queuedEmails,
+        placeholders,
+        currentYear,
+        currentQuarter,
+        ignoreScheduleDate: Boolean(options?.ignoreScheduleDate),
+      });
+      if (added.length > 0) {
+        setQueuedEmails((prev) => [...prev, ...added]);
+      }
+      return added;
+    },
+    [rules, templates, activeOrders, queuedEmails, placeholders, currentYear, currentQuarter]
+  );
+
+  // Always-on background automation scanner across tabs
+  const schedulerStateRef = useRef({
+    rules,
+    templates,
+    activeOrders,
+    placeholders,
+    currentYear,
+    currentQuarter,
+  });
+  useEffect(() => {
+    schedulerStateRef.current = {
+      rules,
+      templates,
+      activeOrders,
+      placeholders,
+      currentYear,
+      currentQuarter,
+    };
+  }, [rules, templates, activeOrders, placeholders, currentYear, currentQuarter]);
+
+  useEffect(() => {
+    if (!autoSchedulerEnabled) return;
+    const runScan = () => {
+      const s = schedulerStateRef.current;
+      setQueuedEmails((prev) => {
+        const added = buildQueueItemsForRules({
+          rules: s.rules,
+          templates: s.templates,
+          orders: s.activeOrders,
+          existingQueue: prev,
+          placeholders: s.placeholders,
+          currentYear: s.currentYear,
+          currentQuarter: s.currentQuarter,
+          ignoreScheduleDate: false,
+        });
+        return added.length > 0 ? [...prev, ...added] : prev;
+      });
+    };
+    const interval = setInterval(runScan, 60 * 1000);
+    return () => clearInterval(interval);
+  }, [autoSchedulerEnabled]);
 
   // Undo History Helpers
   const pushUndoSnapshot = useCallback((snapshot: Order[]) => {
@@ -328,6 +406,7 @@ export default function App() {
         cloudRuleIdsRef.current.clear();
         cloudLogIdsRef.current.clear();
         cloudPlaceholderIdsRef.current.clear();
+        hadCloudPlaceholdersRef.current = false;
         cloudDriveTargetIdsRef.current.clear();
         cloudSecurityExistsRef.current = false;
         setGlobalLock(null);
@@ -425,7 +504,10 @@ export default function App() {
           (cloudPhs) => {
             cloudPlaceholderIdsRef.current = new Set(cloudPhs.map((p) => sanitizeDocId(p.id)));
             if (cloudPhs.length > 0) {
+              hadCloudPlaceholdersRef.current = true;
               setPlaceholders(cloudPhs);
+            } else if (hadCloudPlaceholdersRef.current) {
+              setPlaceholders([]);
             }
           },
           user.email,
@@ -679,7 +761,7 @@ export default function App() {
       try {
         const res = await syncWorkbookToGoogleDriveAccount({
           target,
-          orders: activeOrders,
+          orders: driveSyncOrders,
           currentYear,
         });
         markTargetOverwriteConfirmed(target.id);
@@ -702,7 +784,7 @@ export default function App() {
         setIsSyncingDrive(false);
       }
     },
-    [activeOrders, currentYear, persistDriveTarget]
+    [driveSyncOrders, currentYear, persistDriveTarget]
   );
 
   const handleConnectDriveAccount = async () => {
@@ -751,7 +833,7 @@ export default function App() {
 
   const handleAddLocalPlatformHandle = async () => {
     const picked = await pickLocalPlatformExcelFile(`PCCDesk_Lavorazioni_${currentYear}.xlsx`);
-    const syncedAt = await writeWorkbookToLocalHandle(picked.handle, activeOrders, currentYear);
+    const syncedAt = await writeWorkbookToLocalHandle(picked.handle, driveSyncOrders, currentYear);
     setLocalHandles((prev) => [...prev, { ...picked, lastSyncedAt: syncedAt }]);
   };
 
@@ -759,12 +841,12 @@ export default function App() {
     async (idx: number) => {
       const target = localHandles[idx];
       if (!target) return;
-      const syncedAt = await writeWorkbookToLocalHandle(target.handle, activeOrders, currentYear);
+      const syncedAt = await writeWorkbookToLocalHandle(target.handle, driveSyncOrders, currentYear);
       setLocalHandles((prev) =>
         prev.map((h, i) => (i === idx ? { ...h, lastSyncedAt: syncedAt } : h))
       );
     },
-    [localHandles, activeOrders, currentYear]
+    [localHandles, driveSyncOrders, currentYear]
   );
 
   const handleRemoveLocalHandle = (idx: number) => {
@@ -834,20 +916,39 @@ export default function App() {
       }
 
       // Future year auto-propagation logic:
-      // If order covers next year (e.g. 2027), auto-place in the correct quarter of nextYear
+      // Only create/update next-year entry for active non-cancelled orders, deterministically and without overwriting existing contacts/credentials
       const nextYear = (trackedSaved.annoCompetenza || currentYear) + 1;
+      const isPropagable =
+        !trackedSaved.cestinato &&
+        trackedSaved.rigaStato !== 'Annullato' &&
+        !trackedSaved.rigaAnnullata;
       const coversNextYear =
-        checkServiceCoversYear(trackedSaved.anniAllineare, nextYear) ||
-        checkServiceCoversYear(trackedSaved.anniScadenze, nextYear);
+        isPropagable &&
+        (checkServiceCoversYear(trackedSaved.anniAllineare, nextYear) ||
+          checkServiceCoversYear(trackedSaved.anniScadenze, nextYear));
 
       if (coversNextYear) {
-        const targetQuarter = determineTargetQuarterFromAcquisition(trackedSaved.meseAcquisto);
-        const existingFutureIdx = next.findIndex(
+        const normSavedName = cleanComuneName(trackedSaved.nomeComune).toLowerCase();
+        const targetQuarter = trackedSaved.meseAcquisto
+          ? determineTargetQuarterFromAcquisition(trackedSaved.meseAcquisto)
+          : trackedSaved.trimestre;
+
+        // Search across ALL quarters of nextYear (active orders only) so cross-quarter duplicates are never created
+        let existingFutureIdx = next.findIndex(
           (o) =>
-            cleanComuneName(o.nomeComune).toLowerCase() === cleanComuneName(trackedSaved.nomeComune).toLowerCase() &&
+            !o.cestinato &&
+            cleanComuneName(o.nomeComune).toLowerCase() === normSavedName &&
             o.annoCompetenza === nextYear &&
             o.trimestre === targetQuarter
         );
+        if (existingFutureIdx < 0) {
+          existingFutureIdx = next.findIndex(
+            (o) =>
+              !o.cestinato &&
+              cleanComuneName(o.nomeComune).toLowerCase() === normSavedName &&
+              o.annoCompetenza === nextYear
+          );
+        }
 
         const updatedAnniAll = checkServiceCoversYear(trackedSaved.anniAllineare, nextYear)
           ? advanceYearRange(trackedSaved.anniAllineare, nextYear)
@@ -855,30 +956,43 @@ export default function App() {
         const updatedAnniScad = checkServiceCoversYear(trackedSaved.anniScadenze, nextYear)
           ? advanceYearRange(trackedSaved.anniScadenze, nextYear)
           : 'Non acquistato';
+        const updatedScadAcq: 'Sì' | 'No' = checkServiceCoversYear(trackedSaved.anniScadenze, nextYear) ? 'Sì' : 'No';
 
         if (existingFutureIdx >= 0) {
           const prevFuture = next[existingFutureIdx];
-          updatedExistingFutureOrder = trackOrderChanges(prevFuture, {
-            ...prevFuture,
-            anniAllineare: updatedAnniAll,
-            anniScadenze: updatedAnniScad,
-            gestionale: trackedSaved.gestionale,
-            credenziali: { ...trackedSaved.credenziali },
-            referenti: trackedSaved.referenti ? trackedSaved.referenti.map((r) => ({ ...r })) : [],
-            emails: trackedSaved.emails ? [...trackedSaved.emails] : [],
-            telefoni: trackedSaved.telefoni ? trackedSaved.telefoni.map((t) => ({ ...t })) : [],
-          });
-          next[existingFutureIdx] = updatedExistingFutureOrder;
+          const didYearRangeChange =
+            !prevOrder ||
+            prevOrder.anniAllineare !== trackedSaved.anniAllineare ||
+            prevOrder.anniScadenze !== trackedSaved.anniScadenze;
+          const futureDiffers =
+            prevFuture.anniAllineare !== updatedAnniAll ||
+            prevFuture.anniScadenze !== updatedAnniScad ||
+            prevFuture.servizioScadenze?.acquistato !== updatedScadAcq;
+
+          if (didYearRangeChange && futureDiffers) {
+            updatedExistingFutureOrder = trackOrderChanges(prevFuture, {
+              ...prevFuture,
+              anniAllineare: updatedAnniAll,
+              anniScadenze: updatedAnniScad,
+              servizioScadenze: {
+                acquistato: updatedScadAcq,
+                completato: prevFuture.servizioScadenze?.completato || 'No',
+              },
+            });
+            next[existingFutureIdx] = updatedExistingFutureOrder;
+          }
         } else {
+          const seqState = createPeriodOrderSequenceState(next, nextYear, targetQuarter);
+          const futureOrderId = allocateNextPeriodOrderId(seqState);
           createdFutureOrder = trackOrderChanges(undefined, {
-            id: `ORD-${nextYear}-${targetQuarter.slice(0, 2)}-AUTO-${Date.now().toString().slice(-4)}`,
+            id: futureOrderId,
             nomeComune: cleanComuneName(trackedSaved.nomeComune),
             anniAllineare: updatedAnniAll,
             anniScadenze: updatedAnniScad,
             annoCompetenza: nextYear,
             trimestre: targetQuarter,
             servizioScadenze: {
-              acquistato: checkServiceCoversYear(trackedSaved.anniScadenze, nextYear) ? 'Sì' : 'No',
+              acquistato: updatedScadAcq,
               completato: 'No',
             },
             credenziali: { ...trackedSaved.credenziali },
@@ -1121,140 +1235,59 @@ export default function App() {
     }
   };
 
-  // Generate Clean Sheet Period (Yearly / Quarterly Rollover)
+  // Generate Clean Sheet Period (Non-Destructive Yearly / Quarterly Rollover)
   const handleGenerateNewPeriod = (
     newYear: number,
     newQuarter: Trimestre,
     ordersToRollover: Order[]
   ) => {
     pushUndoSnapshot(orders);
-    let defaultScadenza = `${newYear}-04-15`;
-    if (newQuarter === 'T2_LUGLIO') defaultScadenza = `${newYear}-07-15`;
-    else if (newQuarter === 'T3_OTTOBRE') defaultScadenza = `${newYear}-10-15`;
-    else if (newQuarter === 'T4_GENNAIO') defaultScadenza = `${newYear + 1}-01-15`;
+    const rolloverStamp = formatNowIT();
+    const { createdOrders, skippedExistingOrders, firstSequenceNumber } =
+      prepareNonDestructiveRolloverOrders({
+        existingOrders: orders,
+        ordersToRollover,
+        sourceYear: currentYear,
+        sourceQuarter: currentQuarter,
+        newYear,
+        newQuarter,
+        stamp: rolloverStamp,
+      });
 
-    const isNewYear = newYear !== currentYear;
-
-    // If rolling over to a new year, ONLY keep entities that purchased service covering newYear
-    const eligibleSource = isNewYear
-      ? ordersToRollover.filter(
-          (orig) =>
-            checkServiceCoversYear(orig.anniAllineare, newYear) ||
-            checkServiceCoversYear(orig.anniScadenze, newYear)
-        )
-      : ordersToRollover;
-
-    const cleanSheetOrders: Order[] = eligibleSource.map((orig, i) => {
-      const cleanId = `ORD-${newYear}-${newQuarter.slice(0, 2)}-${(i + 1).toString().padStart(3, '0')}`;
-
-      // Automatically advance multi-year ranges when moving to a new year
-      let updatedAnniAllineare = isNewYear
-        ? checkServiceCoversYear(orig.anniAllineare, newYear)
-          ? advanceYearRange(orig.anniAllineare, newYear)
-          : '-'
-        : orig.anniAllineare;
-
-      // Se gli arretrati sono stati fatturati in questo trimestre, spariranno nel prossimo
-      const arretratiBilled = orig.arretratiFatturati || (orig.haArretrati && orig.dataFattura);
-      let remainingArretrati = orig.haArretrati;
-      if (arretratiBilled) {
-        updatedAnniAllineare = stripArretratiFromYearRange(updatedAnniAllineare, newYear);
-        remainingArretrati = false;
-      }
-
-      const updatedAnniScadenze = isNewYear
-        ? checkServiceCoversYear(orig.anniScadenze, newYear)
-          ? advanceYearRange(orig.anniScadenze, newYear)
-          : 'Non acquistato'
-        : (orig.anniScadenze || updatedAnniAllineare);
-
-      const rolloverStamp = formatNowIT();
-      return {
-        id: cleanId,
-        nomeComune: cleanComuneName(orig.nomeComune),
-        anniAllineare: updatedAnniAllineare,
-        anniScadenze: updatedAnniScadenze,
-        annoCompetenza: newYear,
-        trimestre: newQuarter,
-        servizioScadenze: {
-          acquistato: checkServiceCoversYear(orig.anniScadenze, newYear) ? 'Sì' : 'No',
-          completato: 'No',
-        },
-        credenziali: { ...orig.credenziali },
-        referenti: orig.referenti ? orig.referenti.map((r) => ({ ...r })) : [],
-        emails: orig.emails ? [...orig.emails] : [],
-        telefoni: orig.telefoni ? orig.telefoni.map((t) => ({ ...t })) : [],
-        altriServizi: !isNewYear && orig.altriServizi ? orig.altriServizi.map((s) => ({ ...s })) : [],
-        costiServizi: !isNewYear && orig.costiServizi ? { ...orig.costiServizi } : undefined,
-        // Material is cleanly reset to '-' for all 4 items
-        materiale: createCleanMaterial(),
-        // Activation and report timestamps are cleanly reset
-        dataOraAttivazione: undefined,
-        fattoStepPrecedente: 'No',
-        dataOraReport: undefined,
-        dataFattura: undefined,
-        haArretrati: remainingArretrati,
-        arretratiFatturati: false,
-        finito: 'No',
-        gestionale: orig.gestionale,
-        note: orig.note || undefined,
-        rigaStato: 'InCorso',
-        rigaCompletata: false,
-        rigaAnnullata: false,
-        dataScadenzaMateriale: defaultScadenza,
-        dataInserimento: new Date().toISOString().split('T')[0],
-        stato: 'In attesa materiale',
-        storicoModifiche: [
-          {
-            id: `DRY-ROLL-${Date.now()}-${i}`,
-            dataOra: rolloverStamp.dataOra,
-            isoTs: rolloverStamp.isoTs,
-            tipo: 'creazione' as const,
-            titolo: `Ribaltato in ${newYear} (${newQuarter})`,
-            dettaglio: `Generato da foglio ${currentYear} (${currentQuarter}). Allineamento: ${updatedAnniAllineare}; Scadenze: ${updatedAnniScadenze}.`,
-          },
-          ...(orig.storicoModifiche || []),
-        ].slice(0, 150),
-      };
-    });
-
-    // Remove any pre-existing duplicates for that period and add the clean sheet
-    const oldPeriodOrderIds = orders
-      .filter((o) => o.annoCompetenza === newYear && o.trimestre === newQuarter)
-      .map((o) => o.id);
-
-    setOrders((prev) => {
-      const otherPeriods = prev.filter(
-        (o) => !(o.annoCompetenza === newYear && o.trimestre === newQuarter)
-      );
-      return [...cleanSheetOrders, ...otherPeriods];
-    });
-
-    if (cloudUser && activeWorkspaceUid) {
-      const uid = activeWorkspaceUid;
-      const newIds = new Set(cleanSheetOrders.map((o) => sanitizeDocId(o.id)));
-      for (const oldId of oldPeriodOrderIds) {
-        if (!newIds.has(sanitizeDocId(oldId))) {
-          deleteOrderInCloud(uid, oldId).catch(console.error);
-        }
-      }
-      for (const o of cleanSheetOrders) {
-        upsertOrderInCloud(
-          uid,
-          o,
-          cloudOrderIdsRef.current.has(sanitizeDocId(o.id)),
+    if (createdOrders.length > 0) {
+      setOrders((prev) => [...createdOrders, ...prev]);
+      if (cloudUser && activeWorkspaceUid) {
+        batchSyncImportedOrdersInCloud(
+          activeWorkspaceUid,
+          createdOrders,
+          cloudOrderIdsRef.current,
+          [],
           activeAuthorizedEmails
         ).catch(console.error);
       }
     }
 
-    // Switch view to the new period
+    // Switch view to the target period
     setCurrentYear(newYear);
     setCurrentQuarter(newQuarter);
-    setPeriodNotification({
-      message: `Foglio pulito generato per ${newYear} (${newQuarter})!`,
-      sub: `${cleanSheetOrders.length} enti ribaltati con materiale pulito ('-') e date azzerate.`,
-    });
+
+    const skippedCount = skippedExistingOrders.length;
+    if (createdOrders.length === 0 && skippedCount > 0) {
+      setPeriodNotification({
+        message: `Nessun nuovo ente aggiunto in ${newYear} (${newQuarter})`,
+        sub: `Tutti i ${skippedCount} enti selezionati erano già presenti nel periodo e sono stati mantenuti intatti.`,
+      });
+    } else if (skippedCount > 0) {
+      setPeriodNotification({
+        message: `${createdOrders.length} nuovi enti aggiunti in ${newYear} (${newQuarter})!`,
+        sub: `${skippedCount} enti già presenti mantenuti intatti · Progressivo ID da #${String(firstSequenceNumber).padStart(3, '0')}.`,
+      });
+    } else {
+      setPeriodNotification({
+        message: `Foglio pulito generato per ${newYear} (${newQuarter})!`,
+        sub: `${createdOrders.length} enti ribaltati con materiale ('-') e date azzerate · Progressivo ID da #${String(firstSequenceNumber).padStart(3, '0')}.`,
+      });
+    }
     setTimeout(() => setPeriodNotification(null), 5000);
   };
 
@@ -1360,14 +1393,19 @@ export default function App() {
     setIsSendEmailModalOpen(true);
   };
 
-  const handleLogSent = (newLog: EmailLog) => {
+  const handleLogSent = (newLog: EmailLog, targetOrderId?: string) => {
     setLogs((prev) => [newLog, ...prev]);
 
     const affectedOrders: Order[] = [];
-    // Update order's ultimoInvio
+    // Scope ultimoInvio update to targetOrderId (or active non-trashed orders in the current year)
     setOrders((prev) =>
       prev.map((o) => {
-        if (o.emails?.includes(newLog.email) || o.nomeComune === newLog.comune) {
+        const isMatch = targetOrderId
+          ? o.id === targetOrderId
+          : !o.cestinato &&
+            (o.annoCompetenza || currentYear) === currentYear &&
+            (o.emails?.includes(newLog.email) || o.nomeComune === newLog.comune);
+        if (isMatch) {
           const updated = { ...o, ultimoInvio: newLog.dataInvio };
           affectedOrders.push(updated);
           return updated;
@@ -1391,9 +1429,12 @@ export default function App() {
   };
 
   const handleUpdateOrderActivation = (targetOrder: Order, timestamp: string) => {
+    const nextActivation = targetOrder.dataOraAttivazione?.trim()
+      ? targetOrder.dataOraAttivazione
+      : timestamp;
     const baseNext: Order = {
       ...targetOrder,
-      dataOraAttivazione: timestamp,
+      dataOraAttivazione: nextActivation,
       stato: targetOrder.stato === 'In attesa materiale' ? 'Servizio attivo' : targetOrder.stato,
     };
     const tracked = trackOrderChanges(targetOrder, baseNext);
@@ -1440,14 +1481,24 @@ export default function App() {
     }
 
     if (dataChoice === 'empty_sheet' || dataChoice === 'import_excel') {
-      if (orders.length > 0) {
+      const toTrash = orders.filter((o) => !o.cestinato);
+      if (toTrash.length > 0) {
         pushUndoSnapshot(orders);
-        const idsToDelete = orders.map((o) => o.id);
-        setOrders([]);
+        const nowIso = new Date().toISOString();
+        const trashedList = toTrash.map((o) => ({ ...o, cestinato: true, cestinatoAt: nowIso }));
+        const trashIds = new Set(trashedList.map((o) => o.id));
+        setOrders((prev) =>
+          prev.map((o) => (trashIds.has(o.id) ? { ...o, cestinato: true, cestinatoAt: nowIso } : o))
+        );
         if (cloudUser && activeWorkspaceUid) {
-          idsToDelete.forEach((id) => {
-            deleteOrderInCloud(activeWorkspaceUid, id).catch(console.error);
-          });
+          batchSetTrashStateInCloud(
+            activeWorkspaceUid,
+            trashedList,
+            cloudOrderIdsRef.current,
+            true,
+            nowIso,
+            activeAuthorizedEmails
+          ).catch(console.error);
         }
       }
     }
@@ -1577,6 +1628,9 @@ export default function App() {
             onEditRule={handleEditRule}
             onSetQueuedEmails={setQueuedEmails}
             onLogSent={handleLogSent}
+            autoSchedulerEnabled={autoSchedulerEnabled}
+            onChangeAutoSchedulerEnabled={setAutoSchedulerEnabled}
+            onScanRules={scanRulesIntoQueueGlobal}
           />
         )}
 
@@ -1586,6 +1640,8 @@ export default function App() {
             templates={templates}
             rules={rules}
             placeholders={placeholders}
+            currentYear={currentYear}
+            currentQuarter={currentQuarter}
             outlookSenderEmail={outlookSenderEmail}
             onChangeOutlookSenderEmail={setOutlookSenderEmail}
           />

@@ -588,6 +588,31 @@ export const OrderModal: React.FC<OrderModalProps> = ({
       return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0;
     };
 
+    const baseRigaStato = initialOrder?.rigaStato || 'InCorso';
+    const resolvedRigaStato =
+      finito === 'Sì' && baseRigaStato !== 'Annullato'
+        ? 'Completato'
+        : finito !== 'Sì' && baseRigaStato === 'Completato'
+        ? 'InCorso'
+        : baseRigaStato;
+    const resolvedRigaCompletata = resolvedRigaStato === 'Completato';
+    const resolvedRigaAnnullata = resolvedRigaStato === 'Annullato';
+    const resolvedRigaInAttesa = resolvedRigaStato === 'InAttesaOrdine';
+    const resolvedStato =
+      resolvedRigaStato === 'Completato'
+        ? 'Completato'
+        : resolvedRigaStato === 'Annullato'
+        ? 'Annullato'
+        : resolvedRigaStato === 'InAttesaOrdine'
+        ? 'In attesa ordine'
+        : resolvedRigaStato === 'InLavorazione'
+        ? 'In lavorazione'
+        : baseRigaStato === 'Completato' || initialOrder?.stato === 'Completato'
+        ? dataOraAttivazione.trim()
+          ? 'Servizio attivo'
+          : 'In attesa materiale'
+        : initialOrder?.stato || (dataOraAttivazione.trim() ? 'Servizio attivo' : 'In attesa materiale');
+
     const savedOrder: Order = {
       id: initialOrder ? initialOrder.id : `ORD-${Date.now().toString().slice(-4)}`,
       nomeComune: cleanName,
@@ -641,14 +666,19 @@ export const OrderModal: React.FC<OrderModalProps> = ({
       gestionale: gestionale.trim() || undefined,
       meseAcquisto,
       note: note.trim() || undefined,
-      rigaStato: initialOrder?.rigaStato || (finito === 'Sì' ? 'Completato' : 'InCorso'),
-      rigaCompletata: initialOrder?.rigaCompletata ?? (finito === 'Sì'),
-      rigaAnnullata: initialOrder?.rigaAnnullata ?? false,
-      rigaInAttesaOrdine: initialOrder?.rigaInAttesaOrdine,
+      rigaStato: resolvedRigaStato,
+      rigaCompletata: resolvedRigaCompletata,
+      rigaAnnullata: resolvedRigaAnnullata,
+      rigaInAttesaOrdine: resolvedRigaInAttesa,
+      dataScadenzaMateriale: initialOrder?.dataScadenzaMateriale,
       dataInserimento: dataInserimento || (initialOrder ? initialOrder.dataInserimento : new Date().toISOString().split('T')[0]),
-      stato: initialOrder?.stato || 'In attesa materiale',
+      stato: resolvedStato,
       ultimoInvio: initialOrder?.ultimoInvio,
+      ultimoSollecitoAt: initialOrder?.ultimoSollecitoAt,
+      stepSequenzaCompletato: initialOrder?.stepSequenzaCompletato,
       storicoModifiche: initialOrder?.storicoModifiche,
+      cestinato: initialOrder?.cestinato,
+      cestinatoAt: initialOrder?.cestinatoAt,
     };
 
     onSave(savedOrder);

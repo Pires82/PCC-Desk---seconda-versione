@@ -8,6 +8,10 @@ export interface OutlookBridgeHealth {
   outlookAvailable: boolean;
   accounts: string[];
   version?: string;
+  isFrozenExe?: boolean;
+  testMode?: boolean;
+  ordersCount?: number;
+  rulesCount?: number;
 }
 
 export interface OutlookBridgeDispatchPayload {
@@ -17,6 +21,7 @@ export interface OutlookBridgeDispatchPayload {
   bodyHtml?: string;
   mode: 'display' | 'draft' | 'send';
   senderEmail?: string;
+  dryRun?: boolean;
 }
 
 export async function checkOutlookBridgeHealth(): Promise<OutlookBridgeHealth | null> {
@@ -35,6 +40,10 @@ export async function checkOutlookBridgeHealth(): Promise<OutlookBridgeHealth | 
       outlookAvailable: Boolean(data.outlookAvailable),
       accounts: Array.isArray(data.accounts) ? data.accounts : [],
       version: data.version,
+      isFrozenExe: Boolean(data.isFrozenExe),
+      testMode: Boolean(data.testMode),
+      ordersCount: typeof data.ordersCount === 'number' ? data.ordersCount : undefined,
+      rulesCount: typeof data.rulesCount === 'number' ? data.rulesCount : undefined,
     };
   } catch {
     return null;

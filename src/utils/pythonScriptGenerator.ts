@@ -1,25 +1,37 @@
 import { Order, EmailTemplate, AutomationRule, PlaceholderDefinition } from '../types';
 
+export interface PythonGeneratorOptions {
+  currentYear?: number;
+  currentQuarter?: string;
+  testMode?: boolean;
+  testRecipientEmail?: string;
+}
+
 export const generatePythonAppCode = (
   orders: Order[],
   templates: EmailTemplate[],
   rules: AutomationRule[],
   outlookSenderEmail: string = '',
-  placeholders: PlaceholderDefinition[] = []
+  placeholders: PlaceholderDefinition[] = [],
+  options: PythonGeneratorOptions = {}
 ): string => {
-  const jsonOrders = JSON.stringify(orders, null, 2);
-  const jsonTemplates = JSON.stringify(templates, null, 2);
-  const jsonRules = JSON.stringify(rules, null, 2);
-  const jsonPlaceholders = JSON.stringify(placeholders, null, 2);
+  const jsonOrders = JSON.stringify(JSON.stringify(orders ?? []));
+  const jsonTemplates = JSON.stringify(JSON.stringify(templates ?? []));
+  const jsonRules = JSON.stringify(JSON.stringify(rules ?? []));
+  const jsonPlaceholders = JSON.stringify(JSON.stringify(placeholders ?? []));
   const targetSenderLiteral = JSON.stringify(outlookSenderEmail.trim());
+  const defaultTestModeLiteral = options.testMode === true ? 'True' : 'False';
+  const defaultTestRecipientLiteral = JSON.stringify((options.testRecipientEmail || outlookSenderEmail || '').trim());
+  const activeYearLiteral = typeof options.currentYear === 'number' ? String(options.currentYear) : 'None';
+  const activeQuarterLiteral = options.currentQuarter ? JSON.stringify(options.currentQuarter) : 'None';
 
   return `"""
 ================================================================================
 PCC Desk - Engine Windows di Automazione & Ponte Locale per Microsoft Outlook
 Developed by Andrea Piredda
 ================================================================================
-Questo programma Python dialoga nativamente con il software Microsoft Outlook
-installato sul tuo PC Windows tramite COM (pywin32).
+Questo programma Python (compilabile in PCCDesk_Outlook.exe) dialoga nativamente
+con Microsoft Outlook Desktop installato su Windows tramite COM (pywin32).
 Funzionalità principali:
 - Scelta esatta tra 2 o più account configurati in Outlook (SendUsingAccount)
 - Motore dinamico date identico al gestionale web:
@@ -28,6 +40,7 @@ Funzionalità principali:
   * Arretrati pre-2019: 003 parte dal 01/01/2019 con esenzione anni precedenti
   * Segnalibri {{richiesta_materiale_avvio}} e {{richiesta_materiale_mancante}}
 - Preserva formattazione HTML originale (Arial 10pt, grassetto, sottolineato)
+- Modalità Test Sicuro (Dry-Run + invio controllato su email di test + Diagnostica)
 - Scheduler automatico per invii programmati (es. 01/01/2027) a TUTTI i Comuni
 - Ponte locale HTTP (127.0.0.1:5678) per inviare direttamente dal gestionale web
   al tuo programma Outlook Desktop Windows!
@@ -54,22 +67,29 @@ except ImportError:
     OUTLOOK_AVAILABLE = False
     print("AVVISO: 'pywin32' non trovato. Esegui: pip install pywin32")
 
-DATA_FILE = "dati_gestionale.json"
-TEMPLATES_DIR = "templates"
-LOG_FILE = "registro_invii.log"
+IS_FROZEN_EXE = bool(getattr(sys, "frozen", False))
+APP_DIR = os.path.dirname(sys.executable) if IS_FROZEN_EXE else os.path.dirname(os.path.abspath(__file__))
+DATA_FILE = os.path.join(APP_DIR, "dati_gestionale.json")
+TEMPLATES_DIR = os.path.join(APP_DIR, "templates")
+LOG_FILE = os.path.join(APP_DIR, "registro_invii.log")
 BRIDGE_HOST = "127.0.0.1"
 BRIDGE_PORT = 5678
 TARGET_OUTLOOK_SENDER = ${targetSenderLiteral}
+DEFAULT_TEST_MODE = ${defaultTestModeLiteral}
+DEFAULT_TEST_RECIPIENT = ${defaultTestRecipientLiteral}
+ACTIVE_YEAR = ${activeYearLiteral}
+ACTIVE_QUARTER = ${activeQuarterLiteral}
 
-DEFAULT_ORDERS = ${jsonOrders}
+DEFAULT_ORDERS = json.loads(${jsonOrders})
 
-DEFAULT_TEMPLATES = ${jsonTemplates}
+DEFAULT_TEMPLATES = json.loads(${jsonTemplates})
 
-DEFAULT_RULES = ${jsonRules}
+DEFAULT_RULES = json.loads(${jsonRules})
 
-DEFAULT_PLACEHOLDERS = ${jsonPlaceholders}
+DEFAULT_PLACEHOLDERS = json.loads(${jsonPlaceholders})
 
 DATA_LOCK = threading.Lock()
+GUI_INSTANCE = None
 
 
 def init_environment():
@@ -93,6 +113,10 @@ def init_environment():
                 "templates": DEFAULT_TEMPLATES,
                 "rules": DEFAULT_RULES,
                 "placeholders": DEFAULT_PLACEHOLDERS,
+                "activeYear": ACTIVE_YEAR,
+                "activeQuarter": ACTIVE_QUARTER,
+                "testMode": DEFAULT_TEST_MODE,
+                "testRecipientEmail": DEFAULT_TEST_RECIPIENT,
                 "dispatchedKeys": []
             }, f, indent=2, ensure_ascii=False)
 
@@ -107,6 +131,14 @@ def load_data():
                     data["placeholders"] = DEFAULT_PLACEHOLDERS
                 if "dispatchedKeys" not in data:
                     data["dispatchedKeys"] = []
+                if "activeYear" not in data:
+                    data["activeYear"] = ACTIVE_YEAR
+                if "activeQuarter" not in data:
+                    data["activeQuarter"] = ACTIVE_QUARTER
+                if "testMode" not in data:
+                    data["testMode"] = DEFAULT_TEST_MODE
+                if "testRecipientEmail" not in data:
+                    data["testRecipientEmail"] = DEFAULT_TEST_RECIPIENT
                 return data
         except Exception as e:
             print(f"Errore caricamento {DATA_FILE}: {e}")
@@ -115,6 +147,10 @@ def load_data():
                 "templates": DEFAULT_TEMPLATES,
                 "rules": DEFAULT_RULES,
                 "placeholders": DEFAULT_PLACEHOLDERS,
+                "activeYear": ACTIVE_YEAR,
+                "activeQuarter": ACTIVE_QUARTER,
+                "testMode": DEFAULT_TEST_MODE,
+                "testRecipientEmail": DEFAULT_TEST_RECIPIENT,
                 "dispatchedKeys": []
             }
 
@@ -357,9 +393,12 @@ def build_field_values_map(order):
     is_spid = creds.get("tipo") == "SPID"
     tipo_cred_str = f"SPID ({creds.get('spidProvider', 'Provider non spec.')})" if is_spid else "MEF"
 
-    refs = order.get("referenti") or []
-    ref_names = ", ".join([r.get("nome", "") + (f" ({r.get('ruolo')})" if r.get("ruolo") else "") for r in refs if r.get("nome")]) or "Referente"
-    primary_ref = refs[0].get("nome") if refs else "Gentile Referente"
+    refs = [r for r in (order.get("referenti") or []) if isinstance(r, dict) and str(r.get("nome", "")).strip()]
+    ref_names = ", ".join([str(r.get("nome", "")).strip() + (f" ({str(r.get('ruolo')).strip()})" if str(r.get("ruolo") or "").strip() else "") for r in refs]) or "Referente"
+    ref_names_only = ", ".join([str(r.get("nome", "")).strip() for r in refs]) or "Gentili Referenti"
+    ref_bullets = "\\n".join([f"- {str(r.get('nome', '')).strip()}" + (f" ({str(r.get('ruolo')).strip()})" if str(r.get("ruolo") or "").strip() else "") for r in refs]) or "- Referente"
+    primary_ref = str(refs[0].get("nome", "")).strip() if refs else "Gentile Referente"
+    primary_ref_role = str(refs[0].get("ruolo") or "").strip() if refs else ""
 
     emails = order.get("emails") or []
     email_str = ", ".join(emails) if emails else ""
@@ -367,15 +406,40 @@ def build_field_values_map(order):
 
     tels = order.get("telefoni") or []
     tel_items = []
+    tel_nums = []
     for t in tels:
         if isinstance(t, dict):
-            num = t.get("numero", "")
-            inte = t.get("intestatario", "")
-            tel_items.append(f"{num} ({inte})" if inte else num)
+            num = str(t.get("numero", "")).strip()
+            inte = str(t.get("intestatario", "")).strip()
+            if num:
+                tel_items.append(f"{num} ({inte})" if inte else num)
+                tel_nums.append(num)
         else:
-            tel_items.append(str(t))
+            s_t = str(t).strip()
+            if s_t:
+                tel_items.append(s_t)
+                tel_nums.append(s_t)
     tel_str = ", ".join(tel_items) if tel_items else ""
     primary_tel = tel_items[0] if tel_items else ""
+    tels_num_str = ", ".join(tel_nums) if tel_nums else ""
+
+    scad_serv = order.get("servizioScadenze") or {}
+    altri_list = [s for s in (order.get("altriServizi") or []) if isinstance(s, dict) and str(s.get("nome", "")).strip()]
+    altri_str = ", ".join([str(s.get("nome", "")).strip() + (f" ({str(s.get('valore')).strip()})" if str(s.get("valore") or "").strip() else "") for s in altri_list]) or "Nessuno"
+
+    costi = order.get("costiServizi") or {}
+    total_cost = 0.0
+    for k_cost in ("importoArretrati", "importoAllineamento", "importoScadenze", "importoAltriServizi"):
+        try:
+            total_cost += float(costi.get(k_cost) or 0)
+        except Exception:
+            pass
+    for s in altri_list:
+        try:
+            total_cost += float(s.get("importo") or 0)
+        except Exception:
+            pass
+    importo_totale_str = f"€ {total_cost:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if total_cost > 0 else ""
 
     trimestre_labels = {
         "T1_APRILE": f"1° Trimestre (al 31/03/{anno})",
@@ -384,11 +448,17 @@ def build_field_values_map(order):
         "T4_GENNAIO": f"4° Trimestre (al 31/12/{anno})",
     }
     trimestre_label = trimestre_labels.get(trim, trim)
+    clean_name = clean_comune_name(order.get("nomeComune", ""))
 
     return {
-        "nomeComune": clean_comune_name(order.get("nomeComune", "")),
+        "nomeComune": clean_name,
+        "comuneDi": f"Comune di {clean_name}" if clean_name else "",
         "anniAllineare": str(order.get("anniAllineare", "")),
         "anniScadenze": str(order.get("anniScadenze") or "Non acquistato"),
+        "servizioScadenzeAcquistato": str(scad_serv.get("acquistato") or "No"),
+        "servizioScadenzeCompletato": str(scad_serv.get("completato") or "No"),
+        "altriServizi": altri_str,
+        "meseAcquisto": str(order.get("meseAcquisto") or ""),
         "dataSituazione": data_situazione,
         "dataNonPagate": dates["dataNonPagate"],
         "data003Da": dates["data003Da"],
@@ -404,22 +474,134 @@ def build_field_values_map(order):
         "nomeUtente": str(creds.get("nomeUtente", "")),
         "password": str(creds.get("password", "")),
         "tipoCredenziali": tipo_cred_str,
+        "spidProvider": str(creds.get("spidProvider") or ""),
+        "spidTelefonoOtp": str(creds.get("spidTelefonoOtp") or ""),
+        "spidNote": str(creds.get("spidNote") or ""),
         "referente": primary_ref,
+        "referenteRuolo": primary_ref_role,
+        "referentiNomi": ref_names_only,
         "referenti": ref_names,
+        "referentiElenco": ref_bullets,
         "email": primary_email,
         "emails": email_str,
         "telefono": primary_tel,
         "telefoni": tel_str,
+        "telefoniNumeri": tels_num_str,
         "materialeInviato": mat_summary,
         "materialeMancanteElenco": mancanti_str,
+        "statoNonPagate": str(mat.get("nonPagate") or "-"),
+        "stato003": str(mat.get("flusso003") or "-"),
+        "statoPassword": str(mat.get("passwordRicevuta") or "-"),
+        "statoExport": str(exp_val or "-"),
+        "dataScadenzaMateriale": scadenza if order.get("dataScadenzaMateriale") else "",
+        "dataOraInizioLavorazione": format_date_it(order.get("dataOraInizioLavorazione")) if order.get("dataOraInizioLavorazione") else "",
         "dataOraAttivazione": format_date_it(order.get("dataOraAttivazione")) if order.get("dataOraAttivazione") else "Non ancora inviata",
+        "fattoStepPrecedente": str(order.get("fattoStepPrecedente") or "No"),
         "dataOraReport": str(order.get("dataOraReport") or ""),
         "dataFattura": str(order.get("dataFattura") or ""),
+        "finito": str(order.get("finito") or "No"),
+        "dataInserimento": format_date_it(order.get("dataInserimento")) if order.get("dataInserimento") else "",
         "dataScadenza": scadenza,
         "dataOdierna": today_str,
         "stato": str(order.get("stato", "")),
+        "importoTotale": importo_totale_str,
         "note": str(order.get("note") or ""),
     }
+
+
+BUILTIN_TAG_TO_FIELD = {
+    "{{nome_comune}}": "nomeComune",
+    "{{comune_di}}": "comuneDi",
+    "{{anni_allineare}}": "anniAllineare",
+    "{{anni_scadenze}}": "anniScadenze",
+    "{{servizio_scadenze_acquistato}}": "servizioScadenzeAcquistato",
+    "{{servizio_scadenze_completato}}": "servizioScadenzeCompletato",
+    "{{altri_servizi}}": "altriServizi",
+    "{{mese_acquisto}}": "meseAcquisto",
+    "{{data_situazione}}": "dataSituazione",
+    "{{data_fotografia}}": "dataSituazione",
+    "{{data_non_pagate}}": "dataNonPagate",
+    "{{data_003_da}}": "data003Da",
+    "{{data_003_a}}": "data003A",
+    "{{periodo_003}}": "periodo003",
+    "{{anni_arretrati}}": "anniArretrati",
+    "{{nota_arretrati_pre_2019}}": "notaArretratiPre2019",
+    "{{richiesta_materiale_avvio}}": "richiestaMaterialeAvvio",
+    "{{richiesta_materiale_mancante}}": "richiestaMaterialeMancante",
+    "{{gestionale}}": "gestionale",
+    "{{anno_competenza}}": "annoCompetenza",
+    "{{trimestre}}": "trimestre",
+    "{{nome_utente}}": "nomeUtente",
+    "{{password}}": "password",
+    "{{tipo_credenziali}}": "tipoCredenziali",
+    "{{spid_provider}}": "spidProvider",
+    "{{spid_telefono_otp}}": "spidTelefonoOtp",
+    "{{spid_note}}": "spidNote",
+    "{{referente}}": "referente",
+    "{{referente_ruolo}}": "referenteRuolo",
+    "{{referenti_nomi}}": "referentiNomi",
+    "{{referenti}}": "referenti",
+    "{{referenti_elenco}}": "referentiElenco",
+    "{{email}}": "email",
+    "{{emails}}": "emails",
+    "{{telefono}}": "telefono",
+    "{{telefoni}}": "telefoni",
+    "{{telefoni_numeri}}": "telefoniNumeri",
+    "{{materiale_inviato}}": "materialeInviato",
+    "{{materiale_mancante_elenco}}": "materialeMancanteElenco",
+    "{{stato_non_pagate}}": "statoNonPagate",
+    "{{stato_003}}": "stato003",
+    "{{stato_password}}": "statoPassword",
+    "{{stato_export}}": "statoExport",
+    "{{data_scadenza_materiale}}": "dataScadenzaMateriale",
+    "{{data_ora_inizio_lavorazione}}": "dataOraInizioLavorazione",
+    "{{data_ora_attivazione}}": "dataOraAttivazione",
+    "{{fatto_step_precedente}}": "fattoStepPrecedente",
+    "{{data_ora_report}}": "dataOraReport",
+    "{{data_fattura}}": "dataFattura",
+    "{{finito}}": "finito",
+    "{{data_inserimento}}": "dataInserimento",
+    "{{data_scadenza}}": "dataScadenza",
+    "{{data_odierna}}": "dataOdierna",
+    "{{stato}}": "stato",
+    "{{importo_totale}}": "importoTotale",
+    "{{note}}": "note",
+}
+
+
+def resolve_embedded_tags(raw_text, fv, placeholders=None, visited=None, depth=0):
+    if not raw_text or depth >= 4 or "{{" not in str(raw_text):
+        return str(raw_text or "")
+    if visited is None:
+        visited = set()
+
+    res = str(raw_text)
+    if placeholders:
+        sorted_phs = sorted([p for p in placeholders if p.get("tag")], key=lambda p: len(p.get("tag", "")), reverse=True)
+        for ph in sorted_phs:
+            tag = ph.get("tag")
+            tag_key = tag.lower()
+            if tag_key in visited:
+                continue
+            if not re.search(re.escape(tag), res, flags=re.IGNORECASE):
+                continue
+            src = ph.get("sourceField")
+            if src and src != "custom":
+                val = fv.get(src, ph.get("customValue") or "")
+            else:
+                val = ph.get("customValue") or ""
+                if "{{" in str(val):
+                    nxt = set(visited)
+                    nxt.add(tag_key)
+                    val = resolve_embedded_tags(val, fv, placeholders, nxt, depth + 1)
+            res = re.sub(re.escape(tag), lambda _m, v=str(val): v, res, flags=re.IGNORECASE)
+
+    def _sub_builtin(m):
+        fk = BUILTIN_TAG_TO_FIELD.get(m.group(0).lower())
+        return str(fv.get(fk, "")) if fk else m.group(0)
+
+    res = re.sub(r"\\{\\{[a-z0-9_]+\\}\\}", _sub_builtin, res, flags=re.IGNORECASE)
+    return res
 
 
 def replace_placeholders(text, order, placeholders=None, as_html=False):
@@ -432,10 +614,13 @@ def replace_placeholders(text, order, placeholders=None, as_html=False):
             return str(v)
         return html_lib.escape(str(v)).replace("\\r\\n", "<br>").replace("\\n", "<br>")
 
-    res = str(text)
+    if not as_html:
+        return resolve_embedded_tags(str(text), fv, placeholders, set(), 0)
 
+    res = str(text)
     if placeholders:
-        for ph in placeholders:
+        sorted_phs = sorted([p for p in placeholders if p.get("tag")], key=lambda p: len(p.get("tag", "")), reverse=True)
+        for ph in sorted_phs:
             tag = ph.get("tag")
             if not tag:
                 continue
@@ -443,47 +628,14 @@ def replace_placeholders(text, order, placeholders=None, as_html=False):
             if src and src != "custom":
                 val = fv.get(src, ph.get("customValue") or "")
             else:
-                val = ph.get("customValue") or ""
-            res = re.sub(re.escape(tag), fmt_val(val), res, flags=re.IGNORECASE)
+                val = resolve_embedded_tags(ph.get("customValue") or "", fv, placeholders, {tag.lower()}, 0)
+            res = re.sub(re.escape(tag), lambda _m, v=fmt_val(val): v, res, flags=re.IGNORECASE)
 
-    builtin = {
-        "{{nome_comune}}": fv["nomeComune"],
-        "{{anni_allineare}}": fv["anniAllineare"],
-        "{{anni_scadenze}}": fv["anniScadenze"],
-        "{{data_situazione}}": fv["dataSituazione"],
-        "{{data_fotografia}}": fv["dataSituazione"],
-        "{{data_non_pagate}}": fv["dataNonPagate"],
-        "{{data_003_da}}": fv["data003Da"],
-        "{{data_003_a}}": fv["data003A"],
-        "{{periodo_003}}": fv["periodo003"],
-        "{{anni_arretrati}}": fv["anniArretrati"],
-        "{{nota_arretrati_pre_2019}}": fv["notaArretratiPre2019"],
-        "{{richiesta_materiale_avvio}}": fv["richiestaMaterialeAvvio"],
-        "{{richiesta_materiale_mancante}}": fv["richiestaMaterialeMancante"],
-        "{{gestionale}}": fv["gestionale"],
-        "{{anno_competenza}}": fv["annoCompetenza"],
-        "{{trimestre}}": fv["trimestre"],
-        "{{nome_utente}}": fv["nomeUtente"],
-        "{{password}}": fv["password"],
-        "{{tipo_credenziali}}": fv["tipoCredenziali"],
-        "{{referente}}": fv["referente"],
-        "{{referenti}}": fv["referenti"],
-        "{{email}}": fv["email"],
-        "{{emails}}": fv["emails"],
-        "{{telefono}}": fv["telefono"],
-        "{{telefoni}}": fv["telefoni"],
-        "{{materiale_inviato}}": fv["materialeInviato"],
-        "{{materiale_mancante_elenco}}": fv["materialeMancanteElenco"],
-        "{{data_ora_attivazione}}": fv["dataOraAttivazione"],
-        "{{data_ora_report}}": fv["dataOraReport"],
-        "{{data_fattura}}": fv["dataFattura"],
-        "{{data_scadenza}}": fv["dataScadenza"],
-        "{{data_odierna}}": fv["dataOdierna"],
-        "{{stato}}": fv["stato"],
-        "{{note}}": fv["note"],
-    }
-    for k, v in builtin.items():
-        res = re.sub(re.escape(k), fmt_val(v), res, flags=re.IGNORECASE)
+    def _sub_builtin_html(m):
+        fk = BUILTIN_TAG_TO_FIELD.get(m.group(0).lower())
+        return fmt_val(fv.get(fk, "")) if fk else m.group(0)
+
+    res = re.sub(r"\\{\\{[a-z0-9_]+\\}\\}", _sub_builtin_html, res, flags=re.IGNORECASE)
     return res
 
 
@@ -589,11 +741,20 @@ def matches_material_condition(order, cond, solo_non_inviato=True):
     return is_materiale_mancante(order)
 
 
-def evaluate_rule_for_order(rule, order, dispatched_keys=None, ignore_schedule=False):
+def evaluate_rule_for_order(
+    rule,
+    order,
+    dispatched_keys=None,
+    ignore_schedule=False,
+    now=None,
+    active_year=ACTIVE_YEAR,
+    active_quarter=ACTIVE_QUARTER,
+):
     if not rule.get("attiva"):
         return False, "Regola in pausa"
     if (
-        order.get("rigaStato") in ("Completato", "Annullato")
+        order.get("cestinato")
+        or order.get("rigaStato") in ("Completato", "Annullato")
         or order.get("rigaCompletata")
         or order.get("rigaAnnullata")
         or order.get("finito") == "Sì"
@@ -604,16 +765,35 @@ def evaluate_rule_for_order(rule, order, dispatched_keys=None, ignore_schedule=F
     if not emails:
         return False, "Nessun indirizzo email"
 
-    if rule.get("annoCompetenza") and order.get("annoCompetenza") != rule.get("annoCompetenza"):
-        return False, "Anno diverso"
-    if rule.get("trimestre") and order.get("trimestre") != rule.get("trimestre"):
-        return False, "Trimestre diverso"
+    if rule.get("soloPeriodoAttivo"):
+        eff_y = rule.get("annoCompetenza") or active_year
+        eff_q = rule.get("trimestre") or active_quarter
+        if eff_y and order.get("annoCompetenza") != eff_y:
+            return False, "Fuori anno attivo"
+        if eff_q and order.get("trimestre") != eff_q:
+            return False, "Fuori trimestre attivo"
+    else:
+        if rule.get("annoCompetenza") and order.get("annoCompetenza") != rule.get("annoCompetenza"):
+            return False, "Anno diverso"
+        if rule.get("trimestre") and order.get("trimestre") != rule.get("trimestre"):
+            return False, "Trimestre diverso"
     if rule.get("filtroStato") and rule.get("filtroStato") != "Tutti" and order.get("stato") != rule.get("filtroStato"):
         return False, "Stato diverso"
+    specific_comuni = rule.get("comuniSpecifici") or []
+    if specific_comuni and order.get("id") not in specific_comuni:
+        return False, "Comune non selezionato"
 
-    key = f"{rule.get('id')}::{order.get('id')}"
+    now_dt = now or datetime.datetime.now()
+    t_type = rule.get("tipoTrigger")
+    today_iso = now_dt.strftime("%Y-%m-%d")
+    key = f"{rule.get('id')}::{order.get('id')}::{today_iso}" if t_type == "ricorrente_settimanale" else f"{rule.get('id')}::{order.get('id')}"
     if dispatched_keys and key in dispatched_keys:
         return False, "Già eseguita"
+
+    if t_type != "data_fissa" and rule.get("dataOraProgrammata") and not ignore_schedule:
+        start_dt = parse_italian_date(rule.get("dataOraProgrammata"))
+        if start_dt and now_dt < start_dt:
+            return False, f"Inizio programmato per {start_dt.strftime('%d/%m/%Y %H:%M')}"
 
     dates = calculate_order_email_dates(order)
 
@@ -628,24 +808,25 @@ def evaluate_rule_for_order(rule, order, dispatched_keys=None, ignore_schedule=F
                 return False, "Step 1 già attivato"
             return True, f"Step 1 Attivazione (Non pagate {dates['dataNonPagate']}, 003 {dates['periodo003']})"
         if seq_step == 2:
-            w = days_since(order.get("dataOraAttivazione"))
+            att_dt = parse_italian_date(order.get("dataOraAttivazione"))
+            w = (now_dt.date() - att_dt.date()).days if att_dt else None
             if w is None or int(order.get("stepSequenzaCompletato") or 1) >= 2 or w < offset:
                 return False, "Attesa Step 2"
             return True, f"Step 2 Sollecito ({w}gg dopo attivazione)"
         if seq_step >= 3:
-            wf = order.get("ultimoSollecitoAt") or order.get("dataOraAttivazione")
-            d_el = days_since(wf)
-            if int(order.get("stepSequenzaCompletato") or 0) != 2 or d_el is None or d_el < offset:
+            wf_dt = parse_italian_date(order.get("ultimoSollecitoAt") or order.get("dataOraAttivazione"))
+            d_el = (now_dt.date() - wf_dt.date()).days if wf_dt else None
+            if int(order.get("stepSequenzaCompletato") or 0) < 2 or int(order.get("stepSequenzaCompletato") or 0) >= 3 or d_el is None or d_el < offset:
                 return False, "Attesa Step 3"
             return True, f"Step 3 Sollecito mirato ({d_el}gg)"
 
     if not matches_material_condition(order, rule.get("condizioneMateriale"), rule.get("soloMaterialeNonInviato", True)):
         return False, "Condizione materiale non soddisfatta"
 
-    t_type = rule.get("tipoTrigger")
     if t_type == "giorni_dopo_attivazione":
         thr = max(0, int(rule.get("giorniOffset") or 7))
-        w = days_since(order.get("dataOraAttivazione"))
+        att_dt = parse_italian_date(order.get("dataOraAttivazione"))
+        w = (now_dt.date() - att_dt.date()).days if att_dt else None
         if w is None or w < thr:
             return False, "Soglia giorni post-attivazione non raggiunta"
         return True, f"Attivazione da {w}gg con dati mancanti"
@@ -655,18 +836,59 @@ def evaluate_rule_for_order(rule, order, dispatched_keys=None, ignore_schedule=F
         mat = order.get("materiale") or {}
         if mat.get("exportRicevuto") != "In elaborazione":
             return False, "Export non in elaborazione"
-        sd = days_since(mat.get("exportData")) or 0
+        exp_dt = parse_italian_date(mat.get("exportData"))
+        sd = (now_dt.date() - exp_dt.date()).days if exp_dt else 0
         if sd < thr:
             return False, "Export sotto soglia"
         return True, f"Export fermo da {sd}gg"
 
+    if t_type == "giorni_prima_scadenza":
+        days_before = max(0, int(rule.get("giorniOffset") or 5))
+        scad_dt = parse_italian_date(order.get("dataScadenzaMateriale"))
+        if not scad_dt:
+            return False, "Nessuna scadenza materiale"
+        remaining = (scad_dt.date() - now_dt.date()).days
+        if remaining > days_before:
+            return False, "Scadenza materiale non imminente"
+        return True, (
+            f"Scadenza materiale superata da {abs(remaining)}gg"
+            if remaining < 0
+            else f"Scadenza materiale tra {remaining}gg (<= {days_before}gg)"
+        )
+
+    if t_type == "giorni_dopo_creazione":
+        thr = max(0, int(rule.get("giorniOffset") or 3))
+        ins_dt = parse_italian_date(order.get("dataInserimento"))
+        age = (now_dt.date() - ins_dt.date()).days if ins_dt else None
+        if age is None or age < thr:
+            return False, "Soglia giorni da inserimento non raggiunta"
+        return True, f"Ordine inserito da {age}gg"
+
+    if t_type == "ricorrente_settimanale":
+        target_js_day = int(rule.get("giornoSettimana") if rule.get("giornoSettimana") is not None else 1)
+        target_time_str = str(rule.get("oraRicorrente") or "09:00").strip()
+        if not ignore_schedule:
+            current_js_day = (now_dt.weekday() + 1) % 7
+            if current_js_day != target_js_day:
+                return False, f"Ricorrente giorno {target_js_day} alle {target_time_str}"
+            try:
+                parts = target_time_str.split(":")
+                th = int(parts[0] or 9)
+                tm = int(parts[1] or 0)
+                if (now_dt.hour * 60 + now_dt.minute) < (th * 60 + tm):
+                    return False, f"Ricorrente alle {target_time_str}"
+            except Exception:
+                pass
+        return True, f"Ricorrente settimanale ({target_time_str}) · Non pagate {dates['dataNonPagate']} | 003 {dates['periodo003']}"
+
     if t_type == "data_fissa" and rule.get("dataOraProgrammata") and not ignore_schedule:
         target_dt = parse_italian_date(rule.get("dataOraProgrammata"))
-        if target_dt and datetime.datetime.now() < target_dt:
+        if target_dt and now_dt < target_dt:
             return False, f"Programmata per {target_dt.strftime('%d/%m/%Y %H:%M')}"
         return True, f"Pianificata per {rule.get('dataOraProgrammata')} · 003 {dates['periodo003']}"
 
     return True, f"{rule.get('nome', 'Regola')} · Non pagate {dates['dataNonPagate']} | 003 {dates['periodo003']}"
+
 
 
 class OutlookBridgeHandler(BaseHTTPRequestHandler):
@@ -685,12 +907,19 @@ class OutlookBridgeHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/health"):
             accounts = list_outlook_accounts() if OUTLOOK_AVAILABLE else []
+            test_mode = bool(GUI_INSTANCE.test_mode_enabled.get()) if GUI_INSTANCE else DEFAULT_TEST_MODE
+            orders_cnt = len(GUI_INSTANCE.orders) if GUI_INSTANCE else len(DEFAULT_ORDERS)
+            rules_cnt = len(GUI_INSTANCE.rules) if GUI_INSTANCE else len(DEFAULT_RULES)
             self._send_cors(200)
             self.wfile.write(json.dumps({
                 "ok": True,
                 "outlookAvailable": OUTLOOK_AVAILABLE,
                 "accounts": accounts,
-                "version": "2.0"
+                "isFrozenExe": IS_FROZEN_EXE,
+                "testMode": test_mode,
+                "ordersCount": orders_cnt,
+                "rulesCount": rules_cnt,
+                "version": "2.1"
             }).encode("utf-8"))
         else:
             self._send_cors(404)
@@ -707,9 +936,21 @@ class OutlookBridgeHandler(BaseHTTPRequestHandler):
                 body = str(payload.get("body", ""))
                 body_html = payload.get("bodyHtml")
                 mode = str(payload.get("mode", "draft"))
+                dry_run = bool(payload.get("dryRun", False))
                 sender = str(payload.get("senderEmail") or TARGET_OUTLOOK_SENDER or "").strip()
                 if not to:
                     raise ValueError("Destinatario mancante")
+                if dry_run:
+                    log_event(f"[DRY-RUN BRIDGE] Simulazione verso {to} | Oggetto: {subject}")
+                    if GUI_INSTANCE:
+                        GUI_INSTANCE.after(0, lambda: GUI_INSTANCE.log_gui(f"[DRY-RUN BRIDGE] Ricevuto test da browser -> {to} ({subject})"))
+                    self._send_cors(200)
+                    self.wfile.write(json.dumps({
+                        "ok": True,
+                        "status": "Simulazione Dry-Run completata (nessuna email inviata)",
+                        "usedAccount": sender or "simulato"
+                    }).encode("utf-8"))
+                    return
                 status_msg, used_acc = send_via_outlook(
                     to, subject, body, mode=mode, sender_email=sender, body_html=body_html
                 )
@@ -744,33 +985,41 @@ def start_local_bridge():
 
 class PCCDeskGUI(tk.Tk):
     def __init__(self):
+        global GUI_INSTANCE
         super().__init__()
+        GUI_INSTANCE = self
         self.title("PCC Desk - Automazione Programma Outlook & Scheduler")
-        self.geometry("1200x740")
-        self.minsize(960, 620)
+        self.geometry("1220x780")
+        self.minsize(980, 640)
 
         self.data = load_data()
         self.orders = self.data.get("orders", [])
         self.templates = self.data.get("templates", [])
         self.rules = self.data.get("rules", [])
         self.placeholders = self.data.get("placeholders", DEFAULT_PLACEHOLDERS)
+        self.active_year = self.data.get("activeYear", ACTIVE_YEAR)
+        self.active_quarter = self.data.get("activeQuarter", ACTIVE_QUARTER)
         self.dispatched_keys = set(self.data.get("dispatchedKeys", []))
-        self.scheduler_enabled = tk.BooleanVar(value=True)
+        self.scheduler_enabled = tk.BooleanVar(value=not bool(self.data.get("testMode", DEFAULT_TEST_MODE)))
+        self.test_mode_enabled = tk.BooleanVar(value=bool(self.data.get("testMode", DEFAULT_TEST_MODE)))
         self.sender_var = tk.StringVar(value=TARGET_OUTLOOK_SENDER)
+        self.test_recipient_var = tk.StringVar(value=self.data.get("testRecipientEmail", DEFAULT_TEST_RECIPIENT))
 
         self.bridge_server = start_local_bridge()
         self.setup_ui()
         self.refresh_table()
         self.refresh_accounts_dropdown()
+        self.update_mode_banner()
         threading.Thread(target=self.scheduler_loop, daemon=True).start()
 
     def setup_ui(self):
         header = tk.Frame(self, bg="#0f172a", height=64)
         header.pack(fill=tk.X, side=tk.TOP)
 
+        mode_tag = ".EXE Windows" if IS_FROZEN_EXE else "Script Python"
         tk.Label(
             header,
-            text="PCC Desk // Motore Programma Outlook Windows",
+            text=f"PCC Desk // Motore Programma Outlook ({mode_tag})",
             font=("Segoe UI", 13, "bold"),
             fg="#ffffff",
             bg="#0f172a"
@@ -786,13 +1035,36 @@ class PCCDeskGUI(tk.Tk):
         )
         self.status_lbl.pack(side=tk.RIGHT, padx=18)
 
+        self.mode_banner = tk.Frame(self, bg="#fef3c7", pady=6, padx=14)
+        self.mode_banner.pack(fill=tk.X)
+        self.mode_banner_lbl = tk.Label(
+            self.mode_banner,
+            text="",
+            font=("Segoe UI", 9, "bold"),
+            bg="#fef3c7",
+            fg="#92400e"
+        )
+        self.mode_banner_lbl.pack(side=tk.LEFT)
+        self.mode_check = tk.Checkbutton(
+            self.mode_banner,
+            text="Simulazione Dry-Run (blocca invii reali)",
+            variable=self.test_mode_enabled,
+            command=self.on_toggle_test_mode,
+            bg="#dcfce7",
+            fg="#166534",
+            font=("Segoe UI", 9, "bold")
+        )
+        self.mode_check.pack(side=tk.RIGHT)
+
         sender_bar = tk.Frame(self, bg="#eff6ff", pady=8, padx=14)
         sender_bar.pack(fill=tk.X)
-        tk.Label(sender_bar, text="Account Mittente in Outlook:", font=("Segoe UI", 9, "bold"), bg="#eff6ff", fg="#1e3a8a").pack(side=tk.LEFT)
-        self.sender_combo = ttk.Combobox(sender_bar, textvariable=self.sender_var, width=38)
-        self.sender_combo.pack(side=tk.LEFT, padx=8)
-        tk.Button(sender_bar, text="Rileva Account da Outlook", command=self.refresh_accounts_dropdown, bg="#ffffff").pack(side=tk.LEFT, padx=4)
-        tk.Checkbutton(sender_bar, text="Scheduler Automatico Attivo (controllo ogni 30s per date come 01/01/2027)", variable=self.scheduler_enabled, bg="#eff6ff", font=("Segoe UI", 9)).pack(side=tk.RIGHT)
+        tk.Label(sender_bar, text="Account Mittente Outlook:", font=("Segoe UI", 9, "bold"), bg="#eff6ff", fg="#1e3a8a").pack(side=tk.LEFT)
+        self.sender_combo = ttk.Combobox(sender_bar, textvariable=self.sender_var, width=30)
+        self.sender_combo.pack(side=tk.LEFT, padx=6)
+        tk.Button(sender_bar, text="Rileva Account", command=self.refresh_accounts_dropdown, bg="#ffffff").pack(side=tk.LEFT, padx=4)
+        tk.Label(sender_bar, text="Email Test:", font=("Segoe UI", 9, "bold"), bg="#eff6ff", fg="#1e3a8a").pack(side=tk.LEFT, padx=(12, 4))
+        tk.Entry(sender_bar, textvariable=self.test_recipient_var, width=28, font=("Consolas", 9)).pack(side=tk.LEFT, padx=4)
+        tk.Checkbutton(sender_bar, text="Scheduler 30s Attivo", variable=self.scheduler_enabled, bg="#eff6ff", font=("Segoe UI", 9)).pack(side=tk.RIGHT)
 
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
@@ -803,11 +1075,36 @@ class PCCDeskGUI(tk.Tk):
 
         self.notebook.add(self.tab_orders, text=" Ordini ")
         self.notebook.add(self.tab_templates, text=" Modelli & Segnalibri ")
-        self.notebook.add(self.tab_automation, text=" Automazione & Scheduler ")
+        self.notebook.add(self.tab_automation, text=" Automazione, Test & Diagnostica ")
 
         self.build_orders_tab()
         self.build_templates_tab()
         self.build_automation_tab()
+
+    def update_mode_banner(self):
+        if self.test_mode_enabled.get():
+            self.mode_banner.configure(bg="#fef3c7")
+            self.mode_banner_lbl.configure(
+                bg="#fef3c7",
+                fg="#92400e",
+                text="MODALITÀ SIMULAZIONE (DRY-RUN): Nessuna email reale inviata e nessuno stato modificato."
+            )
+            self.mode_check.configure(bg="#fef3c7", fg="#92400e", activebackground="#fef3c7")
+        else:
+            self.mode_banner.configure(bg="#dcfce7")
+            self.mode_banner_lbl.configure(
+                bg="#dcfce7",
+                fg="#166534",
+                text="MODALITÀ OPERATIVA NORMALE: Outlook Desktop e Ponte PC pronti per bozze e invii reali."
+            )
+            self.mode_check.configure(bg="#dcfce7", fg="#166534", activebackground="#dcfce7")
+
+    def on_toggle_test_mode(self):
+        self.update_mode_banner()
+        self.data["testMode"] = bool(self.test_mode_enabled.get())
+        self.data["testRecipientEmail"] = self.test_recipient_var.get().strip()
+        save_data(self.data)
+        self.log_gui(f"Cambio modalità -> {'TEST SICURO (Dry-Run)' if self.test_mode_enabled.get() else 'PRODUZIONE'}")
 
     def refresh_accounts_dropdown(self):
         accs = list_outlook_accounts()
@@ -815,6 +1112,9 @@ class PCCDeskGUI(tk.Tk):
             self.sender_combo["values"] = accs
             if not self.sender_var.get().strip():
                 self.sender_var.set(accs[0])
+            self.log_gui(f"Account Outlook rilevati ({len(accs)}): {', '.join(accs)}")
+        else:
+            self.log_gui("Nessun account Outlook rilevato (Outlook non aperto o pywin32 non presente).")
 
     def build_orders_tab(self):
         toolbar = tk.Frame(self.tab_orders, bg="#f8fafc", pady=8)
@@ -918,16 +1218,27 @@ class PCCDeskGUI(tk.Tk):
     def build_automation_tab(self):
         panel = tk.Frame(self.tab_automation, bg="#f8fafc", padx=14, pady=14)
         panel.pack(fill=tk.BOTH, expand=True)
-        tk.Label(panel, text="Regole Massivo & Scheduler Date Programmate (tutti i Comuni)", font=("Segoe UI", 11, "bold"), bg="#f8fafc").pack(anchor=tk.W)
+        tk.Label(panel, text="Regole Massivo, Simulazione Test & Diagnostica Outlook (tutti i Comuni)", font=("Segoe UI", 11, "bold"), bg="#f8fafc").pack(anchor=tk.W)
 
-        btns = tk.Frame(panel, bg="#f8fafc", pady=8)
+        test_btns = tk.Frame(panel, bg="#f8fafc", pady=6)
+        test_btns.pack(fill=tk.X)
+        tk.Button(test_btns, text="1. Diagnostica Sistema & Outlook", bg="#0f172a", fg="white", font=("Segoe UI", 9, "bold"), padx=10, pady=5, command=self.run_diagnostics).pack(side=tk.LEFT, padx=4)
+        tk.Button(test_btns, text="2. Simula Regole (Dry-Run senza inviare)", bg="#d97706", fg="white", font=("Segoe UI", 9, "bold"), padx=10, pady=5, command=lambda: self.execute_all_rules(mode="draft", ignore_schedule=True, dry_run=True)).pack(side=tk.LEFT, padx=4)
+        tk.Button(test_btns, text="3. Invia 1 Mail di Prova (solo Email Test)", bg="#7c3aed", fg="white", font=("Segoe UI", 9, "bold"), padx=10, pady=5, command=self.send_single_test_email).pack(side=tk.LEFT, padx=4)
+
+        btns = tk.Frame(panel, bg="#f8fafc", pady=4)
         btns.pack(fill=tk.X)
         tk.Button(btns, text="Esegui Regole Adesso (Crea Bozze in Outlook)", bg="#2563eb", fg="white", font=("Segoe UI", 9, "bold"), padx=10, pady=5, command=lambda: self.execute_all_rules(mode="draft", ignore_schedule=True)).pack(side=tk.LEFT, padx=4)
         tk.Button(btns, text="Esegui Regole Adesso (Invia con Outlook)", bg="#059669", fg="white", font=("Segoe UI", 9, "bold"), padx=10, pady=5, command=lambda: self.execute_all_rules(mode="send", ignore_schedule=True)).pack(side=tk.LEFT, padx=4)
 
         self.log_text = tk.Text(panel, font=("Consolas", 9), bg="#0f172a", fg="#38bdf8", height=18)
         self.log_text.pack(fill=tk.BOTH, expand=True, pady=8)
-        self.log_gui(f"Caricati {len(self.orders)} Comuni e {len(self.rules)} regole di automazione.")
+        self.log_gui(f"Avvio in cartella: {APP_DIR}")
+        self.log_gui(f"Caricati {len(self.orders)} Comuni, {len(self.templates)} modelli e {len(self.rules)} regole di automazione.")
+        if self.test_mode_enabled.get():
+            self.log_gui("Modalità Simulazione (Dry-Run) attiva: nessun invio reale verso Outlook.")
+        else:
+            self.log_gui("Modalità Operativa Normale attiva: pronto a inviare/creare bozze con Outlook Desktop.")
 
     def log_gui(self, message):
         ts = datetime.datetime.now().strftime("%H:%M:%S")
@@ -938,8 +1249,67 @@ class PCCDeskGUI(tk.Tk):
             pass
         log_event(message)
 
-    def execute_all_rules(self, mode=None, ignore_schedule=False, silent=False):
+    def run_diagnostics(self):
+        self.log_gui("=== AVVIO DIAGNOSTICA PCC DESK ===")
+        self.log_gui(f"Modalità eseguibile: {'COMPILATO .EXE' if IS_FROZEN_EXE else 'Script Python'} | Cartella: {APP_DIR}")
+        self.log_gui(f"Database locale: {DATA_FILE} ({'Presente' if os.path.exists(DATA_FILE) else 'Mancante'})")
+        self.log_gui(f"Periodo attivo: {self.active_year or 'Tutti'} / {self.active_quarter or 'Tutti'}")
+        self.log_gui(f"Ponte HTTP locale: {'ATTIVO su http://' + BRIDGE_HOST + ':' + str(BRIDGE_PORT) if self.bridge_server else 'NON ATTIVO'}")
+        accs = list_outlook_accounts() if OUTLOOK_AVAILABLE else []
+        self.log_gui(f"pywin32 / Outlook COM: {'Disponibile' if OUTLOOK_AVAILABLE else 'NON INSTALLATO'}")
+        if accs:
+            self.log_gui(f"Account configurati in Outlook: {', '.join(accs)}")
+            chosen = self.sender_var.get().strip().lower()
+            if chosen:
+                matched = any(a.lower() == chosen for a in accs)
+                self.log_gui(f"Verifica mittente '{chosen}': {'OK - Trovato in Outlook' if matched else 'ATTENZIONE - Non trovato tra gli account Outlook'}")
+        elif OUTLOOK_AVAILABLE:
+            self.log_gui("ATTENZIONE: Nessun account rilevato. Assicurati che Microsoft Outlook Desktop sia aperto.")
+        sim_count = self.execute_all_rules(mode="draft", ignore_schedule=True, silent=True, dry_run=True)
+        self.log_gui(f"=== FINE DIAGNOSTICA ({sim_count} corrispondenze simulate) ===")
+        messagebox.showinfo(
+            "Diagnostica Completata",
+            f"Controllo completato.\\nAccount Outlook trovati: {len(accs)}\\nCorrispondenze simulate: {sim_count}\\nDettagli completi nel log in basso."
+        )
+
+    def send_single_test_email(self):
+        test_to = self.test_recipient_var.get().strip()
+        if not test_to or "@" not in test_to:
+            messagebox.showwarning("Email Test mancante", "Inserisci prima un indirizzo valido nel campo 'Email Test' in alto.")
+            return
         if not OUTLOOK_AVAILABLE:
+            messagebox.showerror("Outlook non disponibile", "Microsoft Outlook / pywin32 non è disponibile su questo PC.")
+            return
+        sel = self.tree.selection()
+        order = None
+        if sel:
+            oid = self.tree.item(sel[0], "values")[0]
+            order = next((o for o in self.orders if o.get("id") == oid), None)
+        if not order and self.orders:
+            order = self.orders[0]
+        if not order:
+            messagebox.showwarning("Nessun ordine", "Nessun Comune disponibile per generare la mail di test.")
+            return
+        tpl = self.templates[0] if self.templates else None
+        if not tpl:
+            messagebox.showwarning("Nessun modello", "Nessun modello email disponibile.")
+            return
+        subj = "[TEST PCC DESK] " + replace_placeholders(tpl.get("oggetto", ""), order, self.placeholders, as_html=False)
+        body = replace_placeholders(tpl.get("corpo", ""), order, self.placeholders, as_html=False)
+        raw_html = tpl.get("corpoHtml")
+        bhtml = replace_placeholders(raw_html, order, self.placeholders, as_html=True) if raw_html else None
+        sender = self.sender_var.get().strip() or TARGET_OUTLOOK_SENDER
+        try:
+            status_msg, used_acc = send_via_outlook(test_to, subj, body, mode="display", sender_email=sender, body_html=bhtml)
+            self.log_gui(f"[TEST SINGOLO] Aperta in Outlook per {test_to} (ente esempio: {clean_comune_name(order.get('nomeComune'))}) -> {status_msg} ({used_acc or 'predefinito'})")
+            messagebox.showinfo("Test Pronto in Outlook", f"Mail di prova aperta in Outlook verso:\\n{test_to}\\n\\nControlla formattazione, date e account mittente prima di inviare.")
+        except Exception as e:
+            self.log_gui(f"ERRORE TEST SINGOLO: {e}")
+            messagebox.showerror("Errore Outlook", str(e))
+
+    def execute_all_rules(self, mode=None, ignore_schedule=False, silent=False, dry_run=False):
+        effective_dry_run = dry_run or bool(self.test_mode_enabled.get())
+        if not effective_dry_run and not OUTLOOK_AVAILABLE:
             if not silent:
                 messagebox.showerror("Outlook non disponibile", "Installa pywin32 su Windows: pip install pywin32")
             return 0
@@ -955,43 +1325,74 @@ class PCCDeskGUI(tk.Tk):
 
             rule_mode = mode or ("send" if rule.get("modalitaInvioM365") == "send" else "draft")
             for o in self.orders:
-                ok, reason = evaluate_rule_for_order(rule, o, self.dispatched_keys, ignore_schedule=ignore_schedule)
+                ok, reason = evaluate_rule_for_order(
+                    rule,
+                    o,
+                    self.dispatched_keys,
+                    ignore_schedule=ignore_schedule,
+                    active_year=self.active_year,
+                    active_quarter=self.active_quarter,
+                )
                 if not ok:
                     continue
                 target_email = "; ".join(o.get("emails") or [])
                 if not target_email:
                     continue
                 subj = replace_placeholders(tpl.get("oggetto", ""), o, self.placeholders, as_html=False)
+                if effective_dry_run:
+                    self.log_gui(f"[SIMULAZIONE TEST] Regola '{rule.get('nome')}' -> {clean_comune_name(o.get('nomeComune'))} ({target_email}) | Oggetto: {subj} | Motivo: {reason}")
+                    count += 1
+                    continue
+
                 body = replace_placeholders(tpl.get("corpo", ""), o, self.placeholders, as_html=False)
                 raw_html = tpl.get("corpoHtml")
                 body_html = replace_placeholders(raw_html, o, self.placeholders, as_html=True) if raw_html else None
                 try:
                     status_msg, _ = send_via_outlook(target_email, subj, body, mode=rule_mode, sender_email=sender, body_html=body_html)
-                    key = f"{rule.get('id')}::{o.get('id')}"
+                    now_dt = datetime.datetime.now()
+                    today_iso = now_dt.strftime("%Y-%m-%d")
+                    key = f"{rule.get('id')}::{o.get('id')}::{today_iso}" if rule.get("tipoTrigger") == "ricorrente_settimanale" else f"{rule.get('id')}::{o.get('id')}"
                     self.dispatched_keys.add(key)
-                    now_it = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
-                    if rule.get("condizioneMateriale") == "attivazione_da_inviare" or rule.get("sequenzaStep") == 1:
-                        if not o.get("dataOraAttivazione"):
+                    now_it = now_dt.strftime("%d/%m/%Y %H:%M")
+                    now_iso = now_dt.isoformat()
+                    o["ultimoInvio"] = now_iso
+                    is_avvio = (
+                        rule.get("sequenzaStep") == 1
+                        or rule.get("condizioneMateriale") == "attivazione_da_inviare"
+                        or tpl.get("categoria") == "Avvio"
+                    )
+                    if is_avvio:
+                        if not str(o.get("dataOraAttivazione") or "").strip():
                             o["dataOraAttivazione"] = now_it
+                        o["stepSequenzaCompletato"] = max(int(o.get("stepSequenzaCompletato") or 0), 1)
+                        if o.get("stato") == "In attesa materiale":
+                            o["stato"] = "Servizio attivo"
+                    else:
+                        o["ultimoSollecitoAt"] = now_iso
+                        if rule.get("sequenzaStep"):
+                            o["stepSequenzaCompletato"] = max(int(o.get("stepSequenzaCompletato") or 0), int(rule.get("sequenzaStep")))
                     self.log_gui(f"[{rule.get('nome')}] {clean_comune_name(o.get('nomeComune'))} -> {status_msg} ({reason})")
                     count += 1
                 except Exception as e:
                     self.log_gui(f"ERRORE {clean_comune_name(o.get('nomeComune'))}: {e}")
 
-        if count > 0:
+        if not effective_dry_run and count > 0:
             self.data["orders"] = self.orders
             self.data["dispatchedKeys"] = list(self.dispatched_keys)
             save_data(self.data)
             self.after(0, self.refresh_table)
 
         if not silent:
-            messagebox.showinfo("Automazione Completata", f"Elaborate {count} email tramite Microsoft Outlook Desktop.")
+            if effective_dry_run:
+                messagebox.showinfo("Simulazione Test Completata", f"Simulate {count} email (Modalità Test attiva: nessun invio reale eseguito).")
+            else:
+                messagebox.showinfo("Automazione Completata", f"Elaborate {count} email tramite Microsoft Outlook Desktop.")
         return count
 
     def scheduler_loop(self):
         while True:
             time.sleep(30)
-            if self.scheduler_enabled.get() and OUTLOOK_AVAILABLE:
+            if self.scheduler_enabled.get() and not self.test_mode_enabled.get() and OUTLOOK_AVAILABLE:
                 self.execute_all_rules(mode=None, ignore_schedule=False, silent=True)
 
     def send_quick_dialog(self):
@@ -1005,9 +1406,11 @@ class PCCDeskGUI(tk.Tk):
             return
         dlg = tk.Toplevel(self)
         dlg.title(f"Invia via Programma Outlook - {clean_comune_name(order.get('nomeComune'))}")
-        dlg.geometry("520x340")
+        dlg.geometry("540x360")
         email_str = "; ".join(order.get("emails") or [])
-        tk.Label(dlg, text=f"Destinatario: {email_str}", font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=15, pady=10)
+        tk.Label(dlg, text=f"Destinatario reale: {email_str}", font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=15, pady=(10, 2))
+        if self.test_mode_enabled.get():
+            tk.Label(dlg, text=f"MODALITÀ TEST ATTIVA: verrà usato '{self.test_recipient_var.get().strip() or 'NESSUNA EMAIL TEST'}'", font=("Segoe UI", 8, "bold"), fg="#b45309").pack(anchor=tk.W, padx=15, pady=(0, 6))
         tpl_choice = ttk.Combobox(dlg, values=[t.get("nome", "") for t in self.templates], width=50)
         if self.templates:
             tpl_choice.set(self.templates[0].get("nome", ""))
@@ -1020,12 +1423,18 @@ class PCCDeskGUI(tk.Tk):
             chosen = next((t for t in self.templates if t.get("nome") == tpl_choice.get()), None)
             if not chosen:
                 return
+            dest = self.test_recipient_var.get().strip() if self.test_mode_enabled.get() else email_str
+            if self.test_mode_enabled.get() and (not dest or "@" not in dest):
+                messagebox.showwarning("Email Test mancante", "Con Modalità Test attiva, imposta prima un indirizzo valido in 'Email Test'.")
+                return
             subj = replace_placeholders(chosen.get("oggetto", ""), order, self.placeholders, as_html=False)
+            if self.test_mode_enabled.get():
+                subj = "[TEST] " + subj
             body = replace_placeholders(chosen.get("corpo", ""), order, self.placeholders, as_html=False)
             raw_html = chosen.get("corpoHtml")
             bhtml = replace_placeholders(raw_html, order, self.placeholders, as_html=True) if raw_html else None
-            res, _ = send_via_outlook(email_str, subj, body, mode=mode_var.get(), sender_email=self.sender_var.get(), body_html=bhtml)
-            messagebox.showinfo("Fatto", res)
+            res, _ = send_via_outlook(dest, subj, body, mode=mode_var.get(), sender_email=self.sender_var.get(), body_html=bhtml)
+            messagebox.showinfo("Fatto", f"{res} -> {dest}")
             dlg.destroy()
 
         tk.Button(dlg, text="Esegui su Outlook", bg="#2563eb", fg="white", font=("Segoe UI", 10, "bold"), command=go).pack(pady=16)
@@ -1036,7 +1445,12 @@ class PCCDeskGUI(tk.Tk):
         self.templates = self.data.get("templates", [])
         self.rules = self.data.get("rules", [])
         self.placeholders = self.data.get("placeholders", DEFAULT_PLACEHOLDERS)
+        self.active_year = self.data.get("activeYear", ACTIVE_YEAR)
+        self.active_quarter = self.data.get("activeQuarter", ACTIVE_QUARTER)
         self.dispatched_keys = set(self.data.get("dispatchedKeys", []))
+        self.test_mode_enabled.set(bool(self.data.get("testMode", DEFAULT_TEST_MODE)))
+        self.test_recipient_var.set(self.data.get("testRecipientEmail", DEFAULT_TEST_RECIPIENT))
+        self.update_mode_banner()
         self.refresh_table()
         messagebox.showinfo("Ricaricato", "File dati_gestionale.json sincronizzato!")
 
@@ -1045,6 +1459,59 @@ if __name__ == "__main__":
     init_environment()
     app = PCCDeskGUI()
     app.mainloop()
+`;
+};
+
+export const generateExeBuilderBat = (): string => {
+  return `@echo off
+chcp 65001 > nul
+title PCC Desk - Compilatore Eseguibile Windows (.EXE)
+
+echo ==============================================================================
+echo  PCC Desk: Creazione Eseguibile Standalone Windows (PCCDesk_Outlook.exe)
+echo  Developed by Andrea Piredda
+echo ==============================================================================
+echo.
+
+python --version >nul 2>&1
+if %errorlevel% neq 0 (
+    echo [ERRORE] Python non risulta installato o nel PATH di Windows.
+    echo Installa Python 3.10+ da https://www.python.org/downloads/ (spunta "Add Python to PATH").
+    pause
+    exit /b 1
+)
+
+echo [1/4] Installazione / verifica librerie (pywin32 e pyinstaller)...
+pip install --upgrade pywin32 pyinstaller --quiet
+if %errorlevel% neq 0 (
+    echo [ERRORE] Impossibile installare pywin32 o pyinstaller.
+    pause
+    exit /b 1
+)
+
+echo [2/4] Compilazione eseguibile PCCDesk_Outlook.exe in corso...
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name "PCCDesk_Outlook" --hidden-import=win32com --hidden-import=win32com.client --hidden-import=pythoncom --hidden-import=pywintypes --hidden-import=win32timezone --collect-all win32com outlook_gestionale_app.py
+if %errorlevel% neq 0 (
+    echo [ERRORE] Compilazione PyInstaller fallita.
+    pause
+    exit /b 1
+)
+
+echo [3/4] Copia configurazione dati_gestionale.json accanto all'eseguibile...
+if exist "dati_gestionale.json" (
+    copy /Y "dati_gestionale.json" "dist\\dati_gestionale.json" >nul
+)
+
+echo [4/4] COMPLETATO!
+echo.
+echo Il tuo eseguibile pronto per il test si trova in:
+echo   dist\\PCCDesk_Outlook.exe
+echo.
+echo NOTA: Assicurati che Microsoft Outlook Desktop sia aperto, poi avvia:
+echo   dist\\PCCDesk_Outlook.exe
+echo.
+explorer dist
+pause
 `;
 };
 
@@ -1082,34 +1549,35 @@ if %errorlevel% neq 0 (
 };
 
 export const generateRequirementsTxt = (): string => {
-  return `# Dipendenze per PCC Desk Windows Outlook Desktop Automation
+  return `# Dipendenze per PCC Desk Windows Outlook Desktop Automation & Build EXE
 pywin32>=306
+pyinstaller>=6.0
 `;
 };
 
 export const generateReadmeTxt = (): string => {
   return `================================================================================
-PCC Desk - AUTOMAZIONE CON IL PROGRAMMA MICROSOFT OUTLOOK (PC WINDOWS)
+PCC Desk - ESEGUIBILE WINDOWS (.EXE) PER MICROSOFT OUTLOOK DESKTOP
 Developed by Andrea Piredda
 ================================================================================
 
-1. COME COLLEGARE IL PROGRAMMA OUTLOOK AL TUO GESTIONALE:
-   - Metti nella stessa cartella: outlook_gestionale_app.py, avvia_app_windows.bat,
+1. CREAZIONE DELL'ESEGUIBILE (.EXE) SU WINDOWS (1 CLIC):
+   - Metti nella stessa cartella: outlook_gestionale_app.py, crea_eseguibile_exe.bat,
      requirements.txt e dati_gestionale.json.
-   - Apri Microsoft Outlook sul PC e fai doppio clic su "avvia_app_windows.bat".
-   - Appena l'app Windows è aperta, si attiva anche il Ponte Locale su
-     http://127.0.0.1:5678: potrai inviare o salvare bozze direttamente nel tuo
-     programma Outlook cliccando dai pulsanti nel browser!
+   - Fai doppio clic su "crea_eseguibile_exe.bat".
+   - Al termine trovi l'eseguibile autonomo nella cartella "dist":
+       dist\\PCCDesk_Outlook.exe  (insieme a dist\\dati_gestionale.json)
 
-2. SE USI 2 INDIRIZZI DIVERSI IN OUTLOOK:
-   - Seleziona l'indirizzo mittente esatto dal menu a tendina in cima all'app Python
-     oppure nel campo "Account Mittente Outlook" della sezione Automazione.
-   - Verrà usato SendUsingAccount per spedire esclusivamente da quella casella.
-
-3. AUTOMAZIONE A DATA PROGRAMMATA (es. 01/01/2027 per tutti i Comuni):
-   - Quando lo scheduler è attivo, controlla ogni 30 secondi le regole configurate
-     (es. Data Fissa 01/01/2027 09:00) e prepara/invia automaticamente la mail
-     personalizzata a TUTTI i Comuni calcolando Non pagate, 003 e arrotondamenti
-     pre-2019 in totale autonomia.
+2. AVVIO E UTILIZZO NORMALE CON MICROSOFT OUTLOOK:
+   - Apri Microsoft Outlook Desktop sul tuo PC Windows.
+   - Avvia "dist\\PCCDesk_Outlook.exe".
+   - L'applicazione si avvia direttamente in MODALITÀ OPERATIVA NORMALE:
+     * Puoi testare subito con le tue email interne configurate negli ordini
+       o usare il Ponte Locale dal browser (http://127.0.0.1:5678).
+     * Nella scheda "Automazione, Test & Diagnostica" hai sempre a disposizione:
+       - "1. Diagnostica Sistema & Outlook" per verificare account e COM.
+       - "2. Simula Regole (Dry-Run)" se vuoi un'anteprima senza invii.
+       - Pulsanti "Esegui Regole Adesso (Crea Bozze / Invia con Outlook)" e
+         lo "Scheduler 30s Attivo" per le regole automatiche.
 `;
 };

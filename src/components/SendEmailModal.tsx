@@ -39,7 +39,7 @@ interface SendEmailModalProps {
   placeholders?: PlaceholderDefinition[];
   outlookSenderEmail?: string;
   onChangeOutlookSenderEmail?: (email: string) => void;
-  onLogSent: (log: EmailLog) => void;
+  onLogSent: (log: EmailLog, targetOrderId?: string) => void;
   onUpdateOrderActivation?: (order: Order, timestamp: string) => void;
 }
 
@@ -90,12 +90,8 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
   const emailDates = calculateOrderEmailDates(order);
 
   const recordActivationIfApplicable = () => {
-    if (onUpdateOrderActivation) {
-      const isAvvio =
-        currentTemplate?.categoria === 'Avvio' ||
-        currentTemplate?.categoria?.toLowerCase().includes('avvio') ||
-        currentTemplate?.nome.toLowerCase().includes('avvio') ||
-        currentTemplate?.oggetto.toLowerCase().includes('avvio');
+    if (onUpdateOrderActivation && !order.dataOraAttivazione?.trim()) {
+      const isAvvio = currentTemplate?.categoria === 'Avvio';
       if (isAvvio) {
         const now = new Date();
         const dStr = now.toLocaleDateString('it-IT');
@@ -131,7 +127,7 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
         canale: 'Programma Outlook PC',
         stato: mode === 'send' ? 'Successo' : 'Bozza creata',
         note: `${res.status} (Mittente: ${res.usedAccount || outlookSenderEmail || 'predefinito'})`,
-      });
+      }, order.id);
       if (mode === 'send' || mode === 'display') {
         recordActivationIfApplicable();
       }
@@ -173,7 +169,7 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
       stato: 'Bozza creata',
       note: 'File .EML generato per apertura immediata nel programma Microsoft Outlook.',
     };
-    onLogSent(log);
+    onLogSent(log, order.id);
     recordActivationIfApplicable();
     setSentNotice(
       'File .EML scaricato! Doppio clic per aprirlo pronto nel tuo programma Microsoft Outlook.'
@@ -195,7 +191,7 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
       canale: 'Outlook Web',
       stato: 'Successo',
       note: 'Aperto compositore web Outlook.',
-    });
+    }, order.id);
     recordActivationIfApplicable();
   };
 
@@ -213,7 +209,7 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
       canale: 'Mailto Client',
       stato: 'Successo',
       note: 'Invocato client posta predefinito di Windows.',
-    });
+    }, order.id);
     recordActivationIfApplicable();
   };
 
@@ -235,7 +231,6 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
       navigator.clipboard.writeText(plainFull);
     }
     setCopied(true);
-    recordActivationIfApplicable();
     setTimeout(() => setCopied(false), 2500);
   };
 

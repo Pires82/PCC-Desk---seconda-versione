@@ -220,3 +220,214 @@ export const extractArretratiRange = (rangeStr?: string, currentYear?: number): 
   }
   return null;
 };
+
+export interface RolloverSequenceState {
+  prefix: string;
+  nextSequence: number;
+  usedIds: Set<string>;
+}
+
+/**
+ * Computes the next unused numeric sequence for `ORD-{year}-{T1|T2|T3|T4}-{seq}`
+ * across ALL existing orders (including Cestino) so rollover IDs never collide.
+ */
+export const createPeriodOrderSequenceState = (
+  existingOrders: Order[],
+  targetYear: number,
+  targetQuarter: Trimestre
+): RolloverSequenceState => {
+  const qPrefix = targetQuarter.slice(0, 2);
+  const prefix = `ORD-${targetYear}-${qPrefix}-`;
+  const idRegex = new RegExp(`^ORD-${targetYear}-${qPrefix}-(\\d+)$`);
+  const usedIds = new Set<string>();
+  let maxSeq = 0;
+
+  for (const o of existingOrders) {
+    if (!o.id) continue;
+    usedIds.add(o.id);
+    const exactMatch = o.id.match(idRegex);
+    if (exactMatch) {
+      const n = parseInt(exactMatch[1], 10);
+      if (!Number.isNaN(n) && n > maxSeq) maxSeq = n;
+    } else if (o.annoCompetenza === targetYear && o.trimestre === targetQuarter) {
+      const tailMatch = o.id.match(/-(\d+)$/);
+      if (tailMatch) {
+        const n = parseInt(tailMatch[1], 10);
+        if (!Number.isNaN(n) && n > maxSeq && n < 100000) maxSeq = n;
+      }
+    }
+  }
+
+  return {
+    prefix,
+    nextSequence: maxSeq + 1,
+    usedIds,
+  };
+};
+
+export const allocateNextPeriodOrderId = (state: RolloverSequenceState): string => {
+  let candidate = `${state.prefix}${String(state.nextSequence).padStart(3, '0')}`;
+  while (state.usedIds.has(candidate)) {
+    state.nextSequence += 1;
+    candidate = `${state.prefix}${String(state.nextSequence).padStart(3, '0')}`;
+  }
+  state.usedIds.add(candidate);
+  state.nextSequence += 1;
+  return candidate;
+};
+
+export interface NonDestructiveRolloverResult {
+  createdOrders: Order[];
+  skippedExistingOrders: Order[];
+  firstSequenceNumber: number;
+}
+
+/**
+ * Plans a non-destructive rollover into (newYear, newQuarter):
+ * - Deduplicates source orders by normalized municipality name.
+ * - Filters by year coverage when moving to a new year.
+ * - Skips any municipality that already has an active order in (newYear, newQuarter)
+ *   so existing work/progress in the target period is NEVER overwritten or deleted.
+ * - Assigns progressive IDs strictly beyond any existing IDs in the dataset (including Cestino).
+ */
+export const prepareNonDestructiveRolloverOrders = (params: {
+  existingOrders: Order[];
+  ordersToRollover: Order[];
+  sourceYear: number;
+  sourceQuarter: Trimestre;
+  newYear: number;
+  newQuarter: Trimestre;
+  stamp: { dataOra: string; isoTs: string };
+  todayIso?: string;
+}): NonDestructiveRolloverResult => {
+  const {
+    existingOrders,
+    ordersToRollover,
+    sourceYear,
+    sourceQuarter,
+    newYear,
+    newQuarter,
+    stamp,
+    todayIso = new Date().toISOString().split('T')[0],
+  } = params;
+
+  let defaultScadenza = `${newYear}-04-15`;
+  if (newQuarter === 'T2_LUGLIO') defaultScadenza = `${newYear}-07-15`;
+  else if (newQuarter === 'T3_OTTOBRE') defaultScadenza = `${newYear}-10-15`;
+  else if (newQuarter === 'T4_GENNAIO') defaultScadenza = `${newYear + 1}-01-15`;
+
+  const isNewYear = newYear !== sourceYear;
+
+  const dedupedSource: Order[] = [];
+  const seenSourceNames = new Set<string>();
+  for (const orig of ordersToRollover) {
+    if (orig.cestinato) continue;
+    if (
+      isNewYear &&
+      !checkServiceCoversYear(orig.anniAllineare, newYear) &&
+      !checkServiceCoversYear(orig.anniScadenze, newYear)
+    ) {
+      continue;
+    }
+    const normName = cleanComuneName(orig.nomeComune).toLowerCase();
+    if (!normName || seenSourceNames.has(normName)) continue;
+    seenSourceNames.add(normName);
+    dedupedSource.push(orig);
+  }
+
+  const existingTargetComuni = new Set<string>();
+  for (const o of existingOrders) {
+    if (!o.cestinato && o.annoCompetenza === newYear && o.trimestre === newQuarter) {
+      existingTargetComuni.add(cleanComuneName(o.nomeComune).toLowerCase());
+    }
+  }
+
+  const seqState = createPeriodOrderSequenceState(existingOrders, newYear, newQuarter);
+  const firstSequenceNumber = seqState.nextSequence;
+  const createdOrders: Order[] = [];
+  const skippedExistingOrders: Order[] = [];
+
+  for (let i = 0; i < dedupedSource.length; i++) {
+    const orig = dedupedSource[i];
+    const normName = cleanComuneName(orig.nomeComune).toLowerCase();
+
+    if (existingTargetComuni.has(normName)) {
+      skippedExistingOrders.push(orig);
+      continue;
+    }
+
+    existingTargetComuni.add(normName);
+    const cleanId = allocateNextPeriodOrderId(seqState);
+
+    let updatedAnniAllineare = isNewYear
+      ? checkServiceCoversYear(orig.anniAllineare, newYear)
+        ? advanceYearRange(orig.anniAllineare, newYear)
+        : '-'
+      : orig.anniAllineare;
+
+    const arretratiBilled = Boolean(orig.arretratiFatturati || (orig.haArretrati && orig.dataFattura));
+    let remainingArretrati = Boolean(orig.haArretrati);
+    if (arretratiBilled) {
+      updatedAnniAllineare = stripArretratiFromYearRange(updatedAnniAllineare, newYear);
+      remainingArretrati = false;
+    }
+
+    const updatedAnniScadenze = isNewYear
+      ? checkServiceCoversYear(orig.anniScadenze, newYear)
+        ? advanceYearRange(orig.anniScadenze, newYear)
+        : 'Non acquistato'
+      : orig.anniScadenze || updatedAnniAllineare;
+
+    createdOrders.push({
+      id: cleanId,
+      nomeComune: cleanComuneName(orig.nomeComune),
+      anniAllineare: updatedAnniAllineare,
+      anniScadenze: updatedAnniScadenze,
+      annoCompetenza: newYear,
+      trimestre: newQuarter,
+      servizioScadenze: {
+        acquistato: checkServiceCoversYear(orig.anniScadenze, newYear) ? 'Sì' : 'No',
+        completato: 'No',
+      },
+      credenziali: { ...orig.credenziali },
+      referenti: orig.referenti ? orig.referenti.map((r) => ({ ...r })) : [],
+      emails: orig.emails ? [...orig.emails] : [],
+      telefoni: orig.telefoni ? orig.telefoni.map((t) => ({ ...t })) : [],
+      altriServizi: !isNewYear && orig.altriServizi ? orig.altriServizi.map((s) => ({ ...s })) : [],
+      costiServizi: !isNewYear && orig.costiServizi ? { ...orig.costiServizi } : undefined,
+      materiale: createCleanMaterial(),
+      dataOraAttivazione: undefined,
+      fattoStepPrecedente: 'No',
+      dataOraReport: undefined,
+      dataFattura: undefined,
+      haArretrati: remainingArretrati,
+      arretratiFatturati: false,
+      finito: 'No',
+      gestionale: orig.gestionale,
+      note: orig.note || undefined,
+      rigaStato: 'InCorso',
+      rigaCompletata: false,
+      rigaAnnullata: false,
+      dataScadenzaMateriale: defaultScadenza,
+      dataInserimento: todayIso,
+      stato: 'In attesa materiale',
+      storicoModifiche: [
+        {
+          id: `DRY-ROLL-${Date.now()}-${i}`,
+          dataOra: stamp.dataOra,
+          isoTs: stamp.isoTs,
+          tipo: 'creazione' as const,
+          titolo: `Ribaltato in ${newYear} (${newQuarter})`,
+          dettaglio: `Generato da foglio ${sourceYear} (${sourceQuarter}). Allineamento: ${updatedAnniAllineare}; Scadenze: ${updatedAnniScadenze}.`,
+        },
+        ...(orig.storicoModifiche || []),
+      ].slice(0, 150),
+    });
+  }
+
+  return {
+    createdOrders,
+    skippedExistingOrders,
+    firstSequenceNumber,
+  };
+};

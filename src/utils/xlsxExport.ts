@@ -33,66 +33,149 @@ function getRowState(order: Order): 'InCorso' | 'Completato' | 'InLavorazione' |
   return 'InCorso';
 }
 
+const ORDER_QUARTER_ORDER: Record<string, number> = {
+  T1_APRILE: 1,
+  T2_LUGLIO: 2,
+  T3_OTTOBRE: 3,
+  T4_GENNAIO: 4,
+};
+
+function getTrimestreDisplayLabel(trimestre: string): string {
+  const info = TRIMESTRI.find((t) => t.id === trimestre);
+  return info ? `${info.nome} (al ${info.dataFotografia})` : trimestre || '-';
+}
+
+function getQuarterTabName(trimestre: string, year: number): string {
+  switch (trimestre) {
+    case 'T1_APRILE':
+      return `1_Trim_31-03_${year}`.slice(0, 31);
+    case 'T2_LUGLIO':
+      return `2_Trim_30-06_${year}`.slice(0, 31);
+    case 'T3_OTTOBRE':
+      return `3_Trim_30-09_${year}`.slice(0, 31);
+    case 'T4_GENNAIO':
+      return `4_Trim_31-12_${year}`.slice(0, 31);
+    default:
+      return `${trimestre}_${year}`.replace(/[\\/*?:[\]]/g, '_').slice(0, 31);
+  }
+}
+
+function sortOrdersByQuarterAndComune(list: Order[]): Order[] {
+  return [...list].sort((a, b) => {
+    const qa = ORDER_QUARTER_ORDER[a.trimestre] || 99;
+    const qb = ORDER_QUARTER_ORDER[b.trimestre] || 99;
+    if (qa !== qb) return qa - qb;
+    return cleanComuneName(a.nomeComune).localeCompare(cleanComuneName(b.nomeComune), 'it', {
+      sensitivity: 'base',
+    });
+  });
+}
+
+const COL = {
+  STATO: 1,
+  COMUNE: 2,
+  TRIMESTRE: 3,
+  ALLINEAMENTO: 4,
+  SCADENZE_ANNI: 5,
+  SERVIZI_SPOT: 6,
+  SCAD_ACQUISTATO: 7,
+  SCAD_COMPLETATO: 8,
+  TIPO_CRED: 9,
+  NOME_UTENTE: 10,
+  PASSWORD: 11,
+  REFERENTI: 12,
+  EMAIL: 13,
+  TELEFONI: 14,
+  NON_PAGATE: 15,
+  FLUSSO_003: 16,
+  PASSWORD_MAT: 17,
+  EXPORT: 18,
+  ESITO_MAT: 19,
+  ATTIVAZIONE: 20,
+  FATTO_STEP_PREC: 21,
+  REPORT: 22,
+  FATTURAZIONE: 23,
+  FINITO: 24,
+  GESTIONALE: 25,
+  NOTE: 26,
+} as const;
+
+const CENTER_ALIGNED_COLS = new Set<number>([
+  COL.STATO,
+  COL.TRIMESTRE,
+  COL.SCAD_ACQUISTATO,
+  COL.SCAD_COMPLETATO,
+  COL.NON_PAGATE,
+  COL.FLUSSO_003,
+  COL.PASSWORD_MAT,
+  COL.EXPORT,
+  COL.ESITO_MAT,
+  COL.FATTO_STEP_PREC,
+  COL.FINITO,
+]);
+
+export interface BuildOrdersWorkbookOptions {
+  multiTabByQuarter?: boolean;
+  sheetName?: string;
+}
+
 /**
  * Exports the main Orders working sheet to .xlsx preserving exact row & cell colors
  * (Verde Completato, L In Lavorazione cell, Blu W In Attesa Ordine, Rosso Annullato,
- * Materiale Verde/Giallo/Grigio, Scadenze, Attivazione, Fatto Step Prec., Fatturazione, Finito).
+ * Materiale Verde/Giallo/Grigio, Scadenze, Attivazione, Fatto Step Prec., Fatturazione, Finito)
+ * and including the Trimestre column + optional quarterly sheets for Drive/OneDrive multi-tab sync.
  */
 export async function buildOrdersXLSXBuffer(
   orders: Order[],
-  currentYear: number
+  currentYear: number,
+  options?: BuildOrdersWorkbookOptions
 ): Promise<ArrayBuffer> {
-  const wb = await buildOrdersWorkbook(orders, currentYear);
+  const wb = await buildOrdersWorkbook(orders, currentYear, options);
   return await wb.xlsx.writeBuffer();
 }
 
 export async function exportOrdersAsColoredXLSX(
   orders: Order[],
   filename: string,
-  currentYear: number
+  currentYear: number,
+  options?: BuildOrdersWorkbookOptions
 ): Promise<void> {
-  const wb = await buildOrdersWorkbook(orders, currentYear);
+  const wb = await buildOrdersWorkbook(orders, currentYear, options);
   await downloadWorkbook(wb, filename);
 }
 
-async function buildOrdersWorkbook(
+function populateOrdersWorksheet(
+  sheet: ExcelJS.Worksheet,
   orders: Order[],
-  currentYear: number
-): Promise<ExcelJS.Workbook> {
-  const wb = new ExcelJS.Workbook();
-  wb.creator = 'PCC Desk';
-  wb.created = new Date();
-
-  const sheet = wb.addWorksheet(`Foglio_${currentYear}`, {
-    views: [{ state: 'frozen', ySplit: 1 }],
-  });
-
+  referenceYear: number
+): void {
   const columns: Array<{ header: string; width: number }> = [
-    { header: 'Stato Riga', width: 18 },           // 1
-    { header: 'Ente / Comune', width: 24 },        // 2
-    { header: 'Allineamento', width: 16 },         // 3
-    { header: 'Scadenze Anni', width: 16 },        // 4
-    { header: 'Servizi Spot (850399)', width: 24 },// 5
-    { header: 'Scad. Acquistato', width: 15 },     // 6
-    { header: 'Scad. Completato', width: 15 },     // 7
-    { header: 'Tipo Credenziali', width: 18 },     // 8
-    { header: 'Nome Utente', width: 20 },          // 9
-    { header: 'Password', width: 16 },             // 10
-    { header: 'Referenti', width: 24 },            // 11
-    { header: 'Email', width: 28 },                // 12
-    { header: 'Telefoni', width: 22 },             // 13
-    { header: 'Non Pagate', width: 12 },           // 14
-    { header: '003', width: 12 },                  // 15
-    { header: 'Password Mat.', width: 13 },        // 16
-    { header: 'Export', width: 15 },               // 17
-    { header: 'Esito Materiale', width: 16 },      // 18
-    { header: 'Data/Ora Attivazione', width: 19 }, // 19
-    { header: 'Fatto Step Prec.', width: 15 },     // 20
-    { header: 'Report', width: 18 },               // 21
-    { header: 'Fatturazione', width: 22 },         // 22
-    { header: 'Finito', width: 10 },               // 23
-    { header: 'Gestionale', width: 16 },           // 24
-    { header: 'Note', width: 30 },                 // 25
+    { header: 'Stato Riga', width: 18 },            // 1
+    { header: 'Ente / Comune', width: 24 },         // 2
+    { header: 'Trimestre', width: 24 },             // 3
+    { header: 'Allineamento', width: 16 },          // 4
+    { header: 'Scadenze Anni', width: 16 },         // 5
+    { header: 'Servizi Spot (850399)', width: 24 }, // 6
+    { header: 'Scad. Acquistato', width: 15 },      // 7
+    { header: 'Scad. Completato', width: 15 },      // 8
+    { header: 'Tipo Credenziali', width: 18 },      // 9
+    { header: 'Nome Utente', width: 20 },           // 10
+    { header: 'Password', width: 16 },              // 11
+    { header: 'Referenti', width: 24 },             // 12
+    { header: 'Email', width: 28 },                 // 13
+    { header: 'Telefoni', width: 22 },              // 14
+    { header: 'Non Pagate', width: 12 },            // 15
+    { header: '003', width: 12 },                   // 16
+    { header: 'Password Mat.', width: 13 },         // 17
+    { header: 'Export', width: 15 },                // 18
+    { header: 'Esito Materiale', width: 16 },       // 19
+    { header: 'Data/Ora Attivazione', width: 19 },  // 20
+    { header: 'Fatto Step Prec.', width: 15 },      // 21
+    { header: 'Report', width: 18 },                // 22
+    { header: 'Fatturazione', width: 22 },          // 23
+    { header: 'Finito', width: 10 },                // 24
+    { header: 'Gestionale', width: 16 },            // 25
+    { header: 'Note', width: 30 },                  // 26
   ];
 
   sheet.columns = columns.map((c) => ({ header: c.header, width: c.width }));
@@ -111,7 +194,8 @@ async function buildOrdersWorkbook(
     const cleanName = cleanComuneName(order.nomeComune);
     const rowState = getRowState(order);
     const matStatus = getMaterialCellStatus(order.materiale);
-    const arretratiInfo = calcolaArretratiOrdine(order, currentYear);
+    const rowYear = order.annoCompetenza || referenceYear;
+    const arretratiInfo = calcolaArretratiOrdine(order, rowYear);
     const isOltrePrimoTrimestre = order.trimestre !== 'T1_APRILE';
 
     const statoLabel =
@@ -124,6 +208,8 @@ async function buildOrdersWorkbook(
         : rowState === 'Annullato'
         ? '✕ Annullato'
         : 'In corso';
+
+    const trimestreLabel = getTrimestreDisplayLabel(order.trimestre);
 
     const spotStr =
       (order.altriServizi || [])
@@ -165,6 +251,7 @@ async function buildOrdersWorkbook(
     const rowValues = [
       statoLabel,
       cleanName,
+      trimestreLabel,
       order.anniAllineare || '-',
       order.anniScadenze || 'Non acquistato',
       spotStr,
@@ -208,18 +295,18 @@ async function buildOrdersWorkbook(
       rowBaseText = 'FF881337'; // rose-900
     }
 
-    // Apply base style to all 25 cells first
+    // Apply base style to all 26 cells first
     excelRow.eachCell({ includeEmpty: true }, (cell, colIdx) => {
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowBaseFill } };
       cell.font = {
         color: { argb: rowBaseText },
-        bold: colIdx === 2 || rowState === 'Completato',
+        bold: colIdx === COL.COMUNE || rowState === 'Completato',
         size: 10,
         name: 'Calibri',
       };
       cell.alignment = {
         vertical: 'top',
-        horizontal: [1, 6, 7, 14, 15, 16, 17, 18, 20, 23].includes(colIdx) ? 'center' : 'left',
+        horizontal: CENTER_ALIGNED_COLS.has(colIdx) ? 'center' : 'left',
         wrapText: true,
       };
       cell.border = THIN_BORDER;
@@ -232,80 +319,84 @@ async function buildOrdersWorkbook(
       c.font = { color: { argb: textArgb }, bold, size: 10, name: 'Calibri' };
     };
 
-    // Column 1 & 2-5: "InLavorazione" (L - Ente verde) highlights Stato + Ente/Servizi cells in green
+    // Highlight Stato + Ente/Trimestre/Servizi cells in green when "InLavorazione"
     if (rowState === 'InLavorazione') {
-      styleCell(1, 'FFA7F3D0', 'FF064E3B', true);
-      styleCell(2, 'FFD1FAE5', 'FF064E3B', true);
-      styleCell(3, 'FFD1FAE5', 'FF064E3B', true);
-      styleCell(4, 'FFD1FAE5', 'FF064E3B', true);
-      styleCell(5, 'FFD1FAE5', 'FF064E3B', false);
+      styleCell(COL.STATO, 'FFA7F3D0', 'FF064E3B', true);
+      styleCell(COL.COMUNE, 'FFD1FAE5', 'FF064E3B', true);
+      styleCell(COL.TRIMESTRE, 'FFD1FAE5', 'FF064E3B', true);
+      styleCell(COL.ALLINEAMENTO, 'FFD1FAE5', 'FF064E3B', true);
+      styleCell(COL.SCADENZE_ANNI, 'FFD1FAE5', 'FF064E3B', true);
+      styleCell(COL.SERVIZI_SPOT, 'FFD1FAE5', 'FF064E3B', false);
     }
 
-    // Only override individual cells when row is not full-row colored (OR for Material cell which always stands out cleanly like in UI)
     const isNeutralOrLavorazione = rowState === 'InCorso' || rowState === 'InLavorazione';
 
     if (isNeutralOrLavorazione) {
-      // Scadenze Acquistato (6) & Completato (7)
+      if (rowState === 'InCorso') {
+        styleCell(COL.TRIMESTRE, 'FFF1F5F9', 'FF334155', true);
+      }
+
+      // Scadenze Acquistato & Completato
       if ((order.servizioScadenze?.acquistato || 'Sì') === 'Sì') {
-        styleCell(6, 'FFD1FAE5', 'FF065F46', true);
+        styleCell(COL.SCAD_ACQUISTATO, 'FFD1FAE5', 'FF065F46', true);
       } else {
-        styleCell(6, 'FFFEF3C7', 'FF92400E', true);
+        styleCell(COL.SCAD_ACQUISTATO, 'FFFEF3C7', 'FF92400E', true);
       }
       if ((order.servizioScadenze?.completato || 'No') === 'Sì') {
-        styleCell(7, 'FFD1FAE5', 'FF065F46', true);
+        styleCell(COL.SCAD_COMPLETATO, 'FFD1FAE5', 'FF065F46', true);
       } else {
-        styleCell(7, 'FFFEF3C7', 'FF92400E', true);
+        styleCell(COL.SCAD_COMPLETATO, 'FFFEF3C7', 'FF92400E', true);
       }
 
-      // Data/Ora Attivazione (19)
+      // Data/Ora Attivazione
       if (order.dataOraAttivazione) {
-        styleCell(19, 'FFEFF6FF', 'FF1E3A8A', true);
+        styleCell(COL.ATTIVAZIONE, 'FFEFF6FF', 'FF1E3A8A', true);
       }
 
-      // Fatto Step Prec. (20)
+      // Fatto Step Prec.
       if (isOltrePrimoTrimestre) {
         if (order.fattoStepPrecedente === 'Sì') {
-          styleCell(20, 'FFD1FAE5', 'FF065F46', true);
+          styleCell(COL.FATTO_STEP_PREC, 'FFD1FAE5', 'FF065F46', true);
         } else {
-          styleCell(20, 'FFFEF3C7', 'FF92400E', true);
+          styleCell(COL.FATTO_STEP_PREC, 'FFFEF3C7', 'FF92400E', true);
         }
       }
 
-      // Report (21)
+      // Report
       if (order.dataOraReport) {
-        styleCell(21, 'FFF1F5F9', 'FF0F172A', true);
+        styleCell(COL.REPORT, 'FFF1F5F9', 'FF0F172A', true);
       }
 
-      // Fatturazione (22)
+      // Fatturazione
       if (arretratiInfo.haArretrati) {
         if (order.arretratiFatturati) {
-          styleCell(22, 'FFD1FAE5', 'FF065F46', true);
+          styleCell(COL.FATTURAZIONE, 'FFD1FAE5', 'FF065F46', true);
         } else {
-          styleCell(22, 'FFFEF3C7', 'FF92400E', true);
+          styleCell(COL.FATTURAZIONE, 'FFFEF3C7', 'FF92400E', true);
         }
       } else if (order.dataFattura) {
-        styleCell(22, 'FFFEF3C7', 'FF78350F', true);
+        styleCell(COL.FATTURAZIONE, 'FFFEF3C7', 'FF78350F', true);
       }
 
-      // Finito (23)
+      // Finito
       if (order.finito === 'Sì') {
-        styleCell(23, 'FFD1FAE5', 'FF065F46', true);
+        styleCell(COL.FINITO, 'FFD1FAE5', 'FF065F46', true);
       } else {
-        styleCell(23, 'FFFEF3C7', 'FF92400E', true);
+        styleCell(COL.FINITO, 'FFFEF3C7', 'FF92400E', true);
       }
     }
 
-    // Materiale (14-18) — always reflects cell color (Verde / Giallo / Vuoto) just like the table cell!
+    // Materiale (15-19) — always reflects cell color (Verde / Giallo / Vuoto) just like the table cell!
     if (matStatus === 'verde') {
-      for (let col = 14; col <= 18; col++) {
+      for (let col = COL.NON_PAGATE; col <= COL.ESITO_MAT; col++) {
         styleCell(col, 'FFA7F3D0', 'FF064E3B', true);
       }
     } else if (matStatus === 'giallo') {
-      for (let col = 14; col <= 18; col++) {
+      for (let col = COL.NON_PAGATE; col <= COL.ESITO_MAT; col++) {
         styleCell(col, 'FFFDE68A', 'FF78350F', true);
       }
     } else if (isNeutralOrLavorazione) {
-      for (let col = 14; col <= 18; col++) {
+      for (let col = COL.NON_PAGATE; col <= COL.ESITO_MAT; col++) {
         styleCell(col, 'FFF8FAFC', 'FF64748B', false);
       }
     }
@@ -315,6 +406,44 @@ async function buildOrdersWorkbook(
     from: { row: 1, column: 1 },
     to: { row: Math.max(1, orders.length + 1), column: columns.length },
   };
+}
+
+async function buildOrdersWorkbook(
+  orders: Order[],
+  currentYear: number,
+  options?: BuildOrdersWorkbookOptions
+): Promise<ExcelJS.Workbook> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'PCC Desk';
+  wb.created = new Date();
+
+  const sortedAll = sortOrdersByQuarterAndComune(orders);
+
+  if (options?.multiTabByQuarter) {
+    // Sheet 1: Full-year overview with explicit Trimestre column
+    const summarySheet = wb.addWorksheet(`Riepilogo_${currentYear}`.slice(0, 31), {
+      views: [{ state: 'frozen', ySplit: 1 }],
+    });
+    populateOrdersWorksheet(summarySheet, sortedAll, currentYear);
+
+    // Separate tab for each of the 4 quarters of the year so every period has its own dedicated sheet
+    for (const tr of TRIMESTRI) {
+      const qOrders = sortedAll.filter((o) => o.trimestre === tr.id);
+      const qSheet = wb.addWorksheet(getQuarterTabName(tr.id, currentYear), {
+        views: [{ state: 'frozen', ySplit: 1 }],
+      });
+      populateOrdersWorksheet(qSheet, qOrders, currentYear);
+    }
+    return wb;
+  }
+
+  const sheetTitle = (options?.sheetName || `Foglio_${currentYear}`)
+    .replace(/[\\/*?:[\]]/g, '_')
+    .slice(0, 31);
+  const sheet = wb.addWorksheet(sheetTitle, {
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+  populateOrdersWorksheet(sheet, sortedAll, currentYear);
 
   return wb;
 }

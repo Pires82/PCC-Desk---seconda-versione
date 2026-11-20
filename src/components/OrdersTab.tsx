@@ -231,6 +231,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     targetQuarter: Trimestre;
     targetLabel: string;
     count: number;
+    newCount: number;
+    alreadyPresentCount: number;
   } | null>(null);
 
   // Archive dropdown state
@@ -434,6 +436,12 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   const handleSetRowState = (order: Order, targetState: 'Completato' | 'InLavorazione' | 'InAttesaOrdine' | 'Annullato') => {
     const currentState = getOrderRowState(order);
     const nextState = currentState === targetState ? 'InCorso' : targetState;
+    const nextFinito: StatoSemplice =
+      nextState === 'Completato'
+        ? 'Sì'
+        : currentState === 'Completato'
+        ? 'No'
+        : order.finito;
 
     const updated: Order = {
       ...order,
@@ -441,7 +449,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       rigaCompletata: nextState === 'Completato',
       rigaAnnullata: nextState === 'Annullato',
       rigaInAttesaOrdine: nextState === 'InAttesaOrdine',
-      finito: nextState === 'Completato' ? 'Sì' : order.finito,
+      finito: nextFinito,
       stato:
         nextState === 'Completato'
           ? 'Completato'
@@ -451,7 +459,9 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
           ? 'In attesa ordine'
           : nextState === 'Annullato'
           ? 'Annullato'
-          : 'In lavorazione',
+          : order.dataOraAttivazione?.trim()
+          ? 'Servizio attivo'
+          : 'In attesa materiale',
     };
     onUpdateOrder(updated);
   };
@@ -792,11 +802,28 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
   // Inline update for Finito
   const handleUpdateFinito = (order: Order, val: StatoSemplice) => {
+    const isDone = val === 'Sì';
+    const currentState = getOrderRowState(order);
+    const nextState = isDone
+      ? 'Completato'
+      : currentState === 'Completato'
+      ? 'InCorso'
+      : currentState;
     onUpdateOrder({
       ...order,
       finito: val,
-      rigaCompletata: val === 'Sì',
-      rigaAnnullata: false,
+      rigaStato: nextState,
+      rigaCompletata: nextState === 'Completato',
+      rigaAnnullata: nextState === 'Annullato',
+      rigaInAttesaOrdine: nextState === 'InAttesaOrdine',
+      stato:
+        nextState === 'Completato'
+          ? 'Completato'
+          : currentState === 'Completato'
+          ? order.dataOraAttivazione?.trim()
+            ? 'Servizio attivo'
+            : 'In attesa materiale'
+          : order.stato,
     });
   };
 
@@ -1039,7 +1066,23 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       await exportOrdersAsColoredXLSX(
         filteredAndSortedOrders,
         `Foglio_${currentYear}_${currentQuarter}_${new Date().toISOString().split('T')[0]}.xlsx`,
-        currentYear
+        currentYear,
+        { sheetName: `${currentQuarter.slice(0, 2)}_${currentYear}` }
+      );
+    } finally {
+      setExportingXlsx(false);
+    }
+  };
+
+  const handleExportYearMultiTabXLSX = async () => {
+    setExportingXlsx(true);
+    try {
+      const yearOrders = orders.filter((o) => (o.annoCompetenza || currentYear) === currentYear);
+      await exportOrdersAsColoredXLSX(
+        yearOrders,
+        `Foglio_${currentYear}_Tutti_Trimestri_${new Date().toISOString().split('T')[0]}.xlsx`,
+        currentYear,
+        { multiTabByQuarter: true }
       );
     } finally {
       setExportingXlsx(false);
@@ -1057,6 +1100,25 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
   const isQuartoTrimestre = currentQuarter === 'T4_GENNAIO';
   const isOltrePrimoTrimestre = currentQuarter !== 'T1_APRILE';
+
+  const countRolloverImpact = (sourceList: Order[], tYear: number, tQuarter: Trimestre) => {
+    const existingTargetNames = new Set(
+      orders
+        .filter((o) => o.annoCompetenza === tYear && o.trimestre === tQuarter)
+        .map((o) => cleanComuneName(o.nomeComune).toLowerCase())
+    );
+    const seen = new Set<string>();
+    let newCount = 0;
+    let alreadyPresentCount = 0;
+    for (const o of sourceList) {
+      const name = cleanComuneName(o.nomeComune).toLowerCase();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      if (existingTargetNames.has(name)) alreadyPresentCount++;
+      else newCount++;
+    }
+    return { newCount, alreadyPresentCount };
+  };
 
   const handleInitiateQuarterRollover = () => {
     let nextQuarter: Trimestre = 'T2_LUGLIO';
@@ -1077,6 +1139,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       label = `1° Trimestre (al 31/03/${nextYear})`;
     }
 
+    const impact = countRolloverImpact(currentPeriodOrders, nextYear, nextQuarter);
     setRolloverConfirm({
       isOpen: true,
       type: 'quarter',
@@ -1084,6 +1147,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       targetQuarter: nextQuarter,
       targetLabel: label,
       count: currentPeriodOrders.length,
+      newCount: impact.newCount,
+      alreadyPresentCount: impact.alreadyPresentCount,
     });
   };
 
@@ -1095,6 +1160,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         checkServiceCoversYear(o.anniScadenze, nextYear)
     );
 
+    const impact = countRolloverImpact(eligibleOrders, nextYear, 'T1_APRILE');
     setRolloverConfirm({
       isOpen: true,
       type: 'year',
@@ -1102,6 +1168,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       targetQuarter: 'T1_APRILE',
       targetLabel: `Anno ${nextYear} - 1° Trimestre (al 31/03/${nextYear})`,
       count: eligibleOrders.length,
+      newCount: impact.newCount,
+      alreadyPresentCount: impact.alreadyPresentCount,
     });
   };
 
@@ -1492,10 +1560,21 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
               onClick={handleExportXLSX}
               disabled={exportingXlsx}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition cursor-pointer disabled:opacity-50"
-              title="Esporta foglio di lavorazione in Excel (.xlsx) mantenendo tutti i colori originali delle righe e delle celle"
+              title="Esporta il trimestre corrente in Excel (.xlsx) mantenendo tutti i colori originali delle righe e delle celle"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
               <span>{exportingXlsx ? 'Esportazione...' : 'Esporta Excel (.xlsx)'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportYearMultiTabXLSX}
+              disabled={exportingXlsx}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition cursor-pointer disabled:opacity-50"
+              title={`Esporta l'intero anno ${currentYear} in Excel (.xlsx) con Riepilogo e 1 foglio separato per ciascuno dei 4 trimestri`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-blue-600" />
+              <span>Esporta {currentYear} (4 Trimestri)</span>
             </button>
 
             <button
@@ -3907,14 +3986,25 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   <span className="font-mono text-emerald-900">{rolloverConfirm.targetLabel}</span>
                 </div>
                 <div className="font-bold text-slate-800 flex items-center justify-between pt-1 border-t border-blue-200/60">
-                  <span>Totale Enti da Ribaltare:</span>
-                  <span className="font-bold text-blue-800">{rolloverConfirm.count} Comuni</span>
+                  <span>Nuovi Enti da Aggiungere:</span>
+                  <span className="font-bold text-blue-800">
+                    {rolloverConfirm.newCount} Comuni
+                    {rolloverConfirm.alreadyPresentCount > 0 && (
+                      <span className="text-emerald-700 font-semibold ml-1">
+                        ({rolloverConfirm.alreadyPresentCount} già presenti restano intatti)
+                      </span>
+                    )}
+                  </span>
                 </div>
               </div>
 
               <div className="space-y-2">
                 <div className="font-bold text-slate-900">Cosa accade durante il ribaltamento:</div>
                 <ul className="space-y-1.5 text-slate-600">
+                  <li className="flex items-start gap-2">
+                    <span className="text-emerald-600 font-bold">✓</span>
+                    <span><strong>Modalità non distruttiva:</strong> Eventuali enti già presenti nel periodo di destinazione restano intatti e i nuovi ricevono ID progressivi successivi.</span>
+                  </li>
                   <li className="flex items-start gap-2">
                     <span className="text-emerald-600 font-bold">✓</span>
                     <span><strong>Anagrafica mantenuta:</strong> Nomi enti, credenziali (MEF/SPID con user e password), referenti, telefoni, email e gestionali rimangono invariati.</span>
@@ -3925,7 +4015,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="text-amber-600 font-bold">↺</span>
-                    <span><strong>Materiale pulito:</strong> Tutte e 4 le voci (Non pagate, 003, Password, Export) vengono reimpostate su <strong>"No" (Mancante)</strong>.</span>
+                    <span><strong>Materiale pulito:</strong> Tutte e 4 le voci (Non pagate, 003, Password, Export) vengono reimpostate su <strong>&quot;-&quot; (Da ricevere)</strong>.</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="text-amber-600 font-bold">↺</span>
@@ -3933,7 +4023,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="text-blue-600 font-bold">✓</span>
-                    <span><strong>Stato riga:</strong> Reimpostato su "In corso", pronto per le lavorazioni.</span>
+                    <span><strong>Stato riga:</strong> Reimpostato su &quot;In corso&quot;, pronto per le lavorazioni.</span>
                   </li>
                 </ul>
               </div>

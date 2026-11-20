@@ -488,6 +488,36 @@ export interface RuleEvaluationResult {
   reason: string;
 }
 
+const WEEKDAY_NAMES_IT: Record<number, string> = {
+  0: 'Domenica',
+  1: 'Lunedì',
+  2: 'Martedì',
+  3: 'Mercoledì',
+  4: 'Giovedì',
+  5: 'Venerdì',
+  6: 'Sabato',
+};
+
+const checkScheduledStartGate = (
+  dataOraProgrammata: string | undefined,
+  now: Date,
+  ignoreScheduleDate?: boolean
+): { blocked: boolean; targetTs: number | null; formatted: string } => {
+  if (!dataOraProgrammata) {
+    return { blocked: false, targetTs: null, formatted: '' };
+  }
+  const parsed = parseItalianDateToDate(dataOraProgrammata);
+  if (!parsed) {
+    return { blocked: false, targetTs: null, formatted: '' };
+  }
+  const targetTs = parsed.getTime();
+  const formatted = parsed.toLocaleString('it-IT');
+  if (!ignoreScheduleDate && now.getTime() < targetTs) {
+    return { blocked: true, targetTs, formatted };
+  }
+  return { blocked: false, targetTs, formatted };
+};
+
 export const evaluateRuleForOrder = (
   rule: import('../types').AutomationRule,
   order: Order,
@@ -495,14 +525,16 @@ export const evaluateRuleForOrder = (
     currentYear?: number;
     currentQuarter?: import('../types').Trimestre;
     ignoreScheduleDate?: boolean;
+    now?: Date;
   }
 ): RuleEvaluationResult => {
   if (!rule.attiva) {
     return { matches: false, reason: 'Regola in pausa' };
   }
 
-  // Escludi righe chiuse/completate/annullate
+  // Escludi righe cestinate, chiuse/completate/annullate
   const isClosed =
+    Boolean(order.cestinato) ||
     order.rigaStato === 'Completato' ||
     order.rigaCompletata ||
     order.rigaStato === 'Annullato' ||
@@ -537,7 +569,19 @@ export const evaluateRuleForOrder = (
     return { matches: false, reason: 'Comune non selezionato nella regola' };
   }
 
+  const now = options?.now || new Date();
   const dates = calculateOrderEmailDates(order);
+
+  // Controllo eventuale data/ora di partenza programmata (per regole non a data_fissa)
+  if (rule.tipoTrigger !== 'data_fissa' && rule.dataOraProgrammata) {
+    const startGate = checkScheduledStartGate(rule.dataOraProgrammata, now, options?.ignoreScheduleDate);
+    if (startGate.blocked) {
+      return {
+        matches: false,
+        reason: `Inizio programmato il ${startGate.formatted}`,
+      };
+    }
+  }
 
   // Controllo sequenza a step (stop automatico se cella materiale diventa Verde)
   if (rule.sequenzaStep) {
@@ -576,7 +620,7 @@ export const evaluateRuleForOrder = (
 
     if (rule.sequenzaStep >= 3) {
       const waitFrom = order.ultimoSollecitoAt || order.dataOraAttivazione;
-      const daysElapsed = getDaysSinceDate(waitFrom);
+      const daysElapsed = getDaysSinceDate(waitFrom, now);
       if (!order.dataOraAttivazione?.trim() || (order.stepSequenzaCompletato ?? 0) < 2) {
         return { matches: false, reason: 'Step 3 in attesa completamento Step 2' };
       }
@@ -601,8 +645,8 @@ export const evaluateRuleForOrder = (
   // Verifica trigger temporali specifici
   if (rule.tipoTrigger === 'giorni_dopo_attivazione') {
     const threshold = Math.max(0, rule.giorniOffset ?? 7);
-    const waitDays = getActivationWaitDays(order);
-    if (waitDays === null) {
+    const waitDays = getDaysSinceDate(order.dataOraAttivazione, now);
+    if (!order.dataOraAttivazione?.trim() || waitDays === null) {
       return { matches: false, reason: 'Mail di attivazione non ancora inviata' };
     }
     if (waitDays < threshold) {
@@ -619,7 +663,7 @@ export const evaluateRuleForOrder = (
     if (order.materiale?.exportRicevuto !== 'In elaborazione') {
       return { matches: false, reason: 'Export non è in stato "In elaborazione"' };
     }
-    const stalledDays = getStalledExportDays(order) ?? 0;
+    const stalledDays = getDaysSinceDate(order.materiale?.exportData, now) ?? 0;
     if (stalledDays < threshold) {
       return { matches: false, reason: `Export fermo da ${stalledDays} gg (soglia ${threshold} gg)` };
     }
@@ -631,7 +675,7 @@ export const evaluateRuleForOrder = (
 
   if (rule.tipoTrigger === 'giorni_prima_scadenza') {
     const daysBefore = Math.max(0, rule.giorniOffset ?? 5);
-    const remaining = getDaysUntilDate(order.dataScadenzaMateriale);
+    const remaining = getDaysUntilDate(order.dataScadenzaMateriale, now);
     if (remaining === null || remaining > daysBefore) {
       return { matches: false, reason: 'Scadenza materiale non imminente' };
     }
@@ -646,7 +690,7 @@ export const evaluateRuleForOrder = (
 
   if (rule.tipoTrigger === 'giorni_dopo_creazione') {
     const threshold = Math.max(0, rule.giorniOffset ?? 3);
-    const age = getDaysSinceDate(order.dataInserimento);
+    const age = getDaysSinceDate(order.dataInserimento, now);
     if (age === null || age < threshold) {
       return { matches: false, reason: `Ordine inserito da ${age ?? 0} gg (< ${threshold} gg)` };
     }
@@ -656,18 +700,49 @@ export const evaluateRuleForOrder = (
     };
   }
 
-  if (rule.tipoTrigger === 'data_fissa') {
-    if (rule.dataOraProgrammata) {
-      const targetTs = new Date(rule.dataOraProgrammata).getTime();
-      if (!Number.isNaN(targetTs) && !options?.ignoreScheduleDate && Date.now() < targetTs) {
+  if (rule.tipoTrigger === 'ricorrente_settimanale') {
+    const targetDay = rule.giornoSettimana ?? 1;
+    const targetTimeStr = (rule.oraRicorrente || '09:00').trim();
+    const dayName = WEEKDAY_NAMES_IT[targetDay] || 'Giorno';
+    if (!options?.ignoreScheduleDate) {
+      if (now.getDay() !== targetDay) {
         return {
           matches: false,
-          reason: `Programmata per il ${new Date(targetTs).toLocaleString('it-IT')}`,
+          reason: `Ricorrente ogni ${dayName} alle ${targetTimeStr}`,
+        };
+      }
+      const [hStr, mStr] = targetTimeStr.split(':');
+      const targetH = Number.parseInt(hStr || '9', 10);
+      const targetM = Number.parseInt(mStr || '0', 10);
+      if (!Number.isNaN(targetH) && !Number.isNaN(targetM)) {
+        const nowMinutes = now.getHours() * 60 + now.getMinutes();
+        const targetMinutes = targetH * 60 + targetM;
+        if (nowMinutes < targetMinutes) {
+          return {
+            matches: false,
+            reason: `Esecuzione settimanale prevista oggi alle ${targetTimeStr}`,
+          };
+        }
+      }
+    }
+    return {
+      matches: true,
+      reason: `Ricorrente ${dayName} (${targetTimeStr}) · Non pagate ${dates.dataNonPagate} | 003 ${dates.periodo003}`,
+    };
+  }
+
+  if (rule.tipoTrigger === 'data_fissa') {
+    if (rule.dataOraProgrammata) {
+      const startGate = checkScheduledStartGate(rule.dataOraProgrammata, now, options?.ignoreScheduleDate);
+      if (startGate.blocked) {
+        return {
+          matches: false,
+          reason: `Programmata per il ${startGate.formatted}`,
         };
       }
       return {
         matches: true,
-        reason: `Pianificata il ${new Date(targetTs).toLocaleString('it-IT')} · Non pagate ${dates.dataNonPagate} | 003 ${dates.periodo003}`,
+        reason: `Pianificata il ${startGate.formatted || rule.dataOraProgrammata} · Non pagate ${dates.dataNonPagate} | 003 ${dates.periodo003}`,
       };
     }
   }
@@ -681,9 +756,108 @@ export const evaluateRuleForOrder = (
   };
 };
 
+export const buildQueueItemsForRules = (params: {
+  rules: import('../types').AutomationRule[];
+  templates: import('../types').EmailTemplate[];
+  orders: Order[];
+  existingQueue: import('../types').QueuedEmail[];
+  placeholders?: PlaceholderDefinition[];
+  currentYear: number;
+  currentQuarter: import('../types').Trimestre;
+  ignoreScheduleDate?: boolean;
+  now?: Date;
+}): import('../types').QueuedEmail[] => {
+  const {
+    rules,
+    templates,
+    orders,
+    existingQueue,
+    placeholders,
+    currentYear,
+    currentQuarter,
+    ignoreScheduleDate = false,
+  } = params;
+  const now = params.now || new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const activeRules = rules.filter((r) => r.attiva);
+  const newQueue: import('../types').QueuedEmail[] = [];
+
+  activeRules.forEach((rule) => {
+    const template = templates.find((t) => t.id === rule.templateId);
+    if (!template) return;
+
+    orders.forEach((order) => {
+      const evalRes = evaluateRuleForOrder(rule, order, {
+        currentYear,
+        currentQuarter,
+        ignoreScheduleDate,
+        now,
+      });
+      if (!evalRes.matches) return;
+
+      const alreadyPending = existingQueue.some(
+        (q) =>
+          q.ordineId === order.id &&
+          q.stato === 'In attesa' &&
+          (q.regolaId === rule.id || q.templateId === template.id)
+      );
+      const alreadyDispatched =
+        !ignoreScheduleDate &&
+        existingQueue.some((q) => {
+          if (q.ordineId !== order.id || q.regolaId !== rule.id) return false;
+          if (q.stato === 'In attesa') return true;
+          if (rule.tipoTrigger === 'ricorrente_settimanale') {
+            return q.dataCreazione.slice(0, 10) === todayIso;
+          }
+          return q.stato === 'Inviata' || q.stato === 'Bozza';
+        });
+      const alreadyAddedNow = newQueue.some(
+        (q) => q.ordineId === order.id && (q.regolaId === rule.id || q.templateId === template.id)
+      );
+
+      if (alreadyPending || alreadyDispatched || alreadyAddedNow) return;
+
+      const rendered = renderEmail(template, order, placeholders);
+      newQueue.push({
+        id: `QUEUE-${Date.now()}-${Math.floor(Math.random() * 100000)}`,
+        ordineId: order.id,
+        nomeComune: order.nomeComune,
+        destinatarioEmail: rendered.to || order.emails?.join('; ') || '',
+        templateId: template.id,
+        templateNome: template.nome,
+        regolaId: rule.id,
+        regolaNome: rule.nome,
+        oggetto: rendered.subject,
+        corpo: rendered.body,
+        corpoHtml: rendered.bodyHtml,
+        dataCreazione: now.toISOString(),
+        dataProgrammata: rule.dataOraProgrammata || now.toISOString(),
+        stato: 'In attesa',
+        motivo: evalRes.reason,
+        sequenzaId: rule.sequenzaId,
+        sequenzaStep: rule.sequenzaStep,
+        modalitaInvioM365: rule.modalitaInvioM365,
+      });
+    });
+  });
+
+  return newQueue;
+};
+
 export const PLACEHOLDER_SOURCE_FIELDS: { id: string; label: string }[] = [
-  { id: 'custom', label: 'Valore Fisso Personalizzato' },
+  { id: 'custom', label: 'Particolare / Composto (Testo personalizzato + Dati Ordini)' },
   { id: 'nomeComune', label: 'Nome Ente (senza Comune di)' },
+  { id: 'comuneDi', label: 'Nome Ente Completo (Comune di ...)' },
+  { id: 'referente', label: 'Nome Referente Principale' },
+  { id: 'referenteRuolo', label: 'Ruolo Referente Principale' },
+  { id: 'referentiNomi', label: 'Solo Nomi Referenti (tutti, senza ruolo)' },
+  { id: 'referenti', label: 'Tutti i Referenti con Ruoli' },
+  { id: 'referentiElenco', label: 'Elenco Puntato Referenti con Ruoli' },
+  { id: 'email', label: 'Email Principale' },
+  { id: 'emails', label: 'Tutte le Email dei Contatti' },
+  { id: 'telefono', label: 'Telefono Principale (con intestatario)' },
+  { id: 'telefoni', label: 'Tutti i Telefoni con Intestatari' },
+  { id: 'telefoniNumeri', label: 'Solo Numeri di Telefono (senza intestatari)' },
   { id: 'dataSituazione', label: 'Data Situazione / Fotografia Trimestre' },
   { id: 'dataNonPagate', label: 'Data Richiesta Fatture Non Pagate' },
   { id: 'data003Da', label: 'Data INIZIO Pagamenti Flusso 003 (Smart: T1 / Arretrati >= 2019)' },
@@ -695,25 +869,36 @@ export const PLACEHOLDER_SOURCE_FIELDS: { id: string; label: string }[] = [
   { id: 'notaArretratiPre2019', label: 'Nota Automatica Esenzione Pagamenti Pre-2019' },
   { id: 'anniAllineare', label: 'Anni da Allineare' },
   { id: 'anniScadenze', label: 'Anni Correzione Scadenze' },
+  { id: 'servizioScadenzeAcquistato', label: 'Servizio Scadenze Acquistato (Sì/No)' },
+  { id: 'servizioScadenzeCompletato', label: 'Servizio Scadenze Completato (Sì/No)' },
+  { id: 'altriServizi', label: 'Altri Servizi Spot Aggiuntivi' },
   { id: 'gestionale', label: 'Gestionale dell\'Ente' },
+  { id: 'meseAcquisto', label: 'Mese di Acquisto Ordine' },
   { id: 'trimestre', label: 'Trimestre di Lavorazione con Data' },
   { id: 'annoCompetenza', label: 'Anno Competenza Esercizio' },
   { id: 'nomeUtente', label: 'Nome Utente (Username)' },
   { id: 'password', label: 'Password Accesso' },
   { id: 'tipoCredenziali', label: 'Tipo Credenziale (SPID o MEF)' },
-  { id: 'referente', label: 'Nome Referente Principale' },
-  { id: 'referenti', label: 'Tutti i Referenti con Ruoli' },
-  { id: 'email', label: 'Email Principale' },
-  { id: 'emails', label: 'Tutte le Email dei Contatti' },
-  { id: 'telefono', label: 'Telefono Principale' },
-  { id: 'telefoni', label: 'Tutti i Telefoni con Intestatari' },
+  { id: 'spidProvider', label: 'Provider SPID' },
+  { id: 'spidTelefonoOtp', label: 'Telefono OTP SPID' },
+  { id: 'spidNote', label: 'Note Credenziali SPID' },
   { id: 'materialeInviato', label: 'Stato Completo 4 Voci Materiale' },
   { id: 'materialeMancanteElenco', label: 'Elenco Documenti Mancanti (con date)' },
+  { id: 'statoNonPagate', label: 'Stato Singolo: Non Pagate' },
+  { id: 'stato003', label: 'Stato Singolo: Flusso 003' },
+  { id: 'statoPassword', label: 'Stato Singolo: Password Ricevuta' },
+  { id: 'statoExport', label: 'Stato Singolo: Export Gestionale' },
+  { id: 'dataScadenzaMateriale', label: 'Data Scadenza Consegna Materiale' },
+  { id: 'dataOraInizioLavorazione', label: 'Data e Ora Inizio Lavorazione' },
   { id: 'dataOraAttivazione', label: 'Data e Ora Mail Attivazione' },
+  { id: 'fattoStepPrecedente', label: 'Step Precedente Completato (Sì/No)' },
   { id: 'dataOraReport', label: 'Data e Ora Invio Report' },
   { id: 'dataFattura', label: 'Data Fatturazione' },
+  { id: 'finito', label: 'Ordine Finito (Sì/No)' },
+  { id: 'dataInserimento', label: 'Data Inserimento Scheda' },
   { id: 'dataOdierna', label: 'Data Odierna' },
   { id: 'stato', label: 'Stato Ordine' },
+  { id: 'importoTotale', label: 'Importo Totale Servizi (€)' },
   { id: 'note', label: 'Note Pratica' },
 ];
 
@@ -738,7 +923,8 @@ export const DEFAULT_PLACEHOLDERS: import('../types').PlaceholderDefinition[] = 
   { id: 'PH-10', tag: '{{password}}', label: 'Password / Info Credenziali', example: 'Omnia#2026!Desio', group: 'Accesso', sourceField: 'password' },
   { id: 'PH-11', tag: '{{tipo_credenziali}}', label: 'Tipo Credenziale (SPID o MEF)', example: 'SPID (Poste Italiane)', group: 'Accesso', sourceField: 'tipoCredenziali' },
   { id: 'PH-12', tag: '{{referente}}', label: 'Nome Referente Principale', example: 'Dott. Roberto Mariani', group: 'Referenti', sourceField: 'referente' },
-  { id: 'PH-13', tag: '{{referenti}}', label: 'Tutti i Referenti con Ruoli', example: 'Dott. Roberto Mariani, Dott.ssa Silvia Sala', group: 'Referenti', sourceField: 'referenti' },
+  { id: 'PH-31', tag: '{{referenti_nomi}}', label: 'Solo Nomi Referenti (tutti, senza ruolo)', example: 'Dott. Roberto Mariani, Dott.ssa Silvia Sala', group: 'Referenti', sourceField: 'referentiNomi' },
+  { id: 'PH-13', tag: '{{referenti}}', label: 'Tutti i Referenti con Ruoli', example: 'Dott. Roberto Mariani (Dirigente), Dott.ssa Silvia Sala (Funzionario)', group: 'Referenti', sourceField: 'referenti' },
   { id: 'PH-14', tag: '{{email}}', label: 'Email Principale', example: 'ufficio.entrate@comune.ente.it', group: 'Contatti', sourceField: 'email' },
   { id: 'PH-15', tag: '{{emails}}', label: 'Tutte le Email dei Contatti', example: 'ufficio.entrate@comune.ente.it, tributi@comune.ente.it', group: 'Contatti', sourceField: 'emails' },
   { id: 'PH-16', tag: '{{telefono}}', label: 'Telefono Principale (con referente)', example: '0362 3921 (Centralino)', group: 'Contatti', sourceField: 'telefono' },
@@ -750,7 +936,51 @@ export const DEFAULT_PLACEHOLDERS: import('../types').PlaceholderDefinition[] = 
   { id: 'PH-22', tag: '{{note}}', label: 'Note Pratica', example: 'Note operative', group: 'Note', sourceField: 'note' },
 ];
 
+/**
+ * Full catalog of base bookmarks mapped to Order fields (users can freely add/remove any of them).
+ */
+export const BASE_ORDER_BOOKMARKS: import('../types').PlaceholderDefinition[] = [
+  ...DEFAULT_PLACEHOLDERS,
+  { id: 'PH-32', tag: '{{referente_ruolo}}', label: 'Ruolo Referente Principale', example: 'Responsabile Tributi', group: 'Referenti', sourceField: 'referenteRuolo' },
+  { id: 'PH-33', tag: '{{referenti_elenco}}', label: 'Elenco Puntato Referenti con Ruoli', example: '- Dott. Roberto Mariani (Dirigente)\n- Dott.ssa Silvia Sala (Funzionario)', group: 'Referenti', sourceField: 'referentiElenco' },
+  { id: 'PH-34', tag: '{{comune_di}}', label: 'Nome Ente Completo (Comune di ...)', example: 'Comune di Desio', group: 'Ente', sourceField: 'comuneDi' },
+  { id: 'PH-35', tag: '{{servizio_scadenze_acquistato}}', label: 'Servizio Scadenze Acquistato (Sì/No)', example: 'Sì', group: 'Ente', sourceField: 'servizioScadenzeAcquistato' },
+  { id: 'PH-36', tag: '{{servizio_scadenze_completato}}', label: 'Servizio Scadenze Completato (Sì/No)', example: 'No', group: 'Ente', sourceField: 'servizioScadenzeCompletato' },
+  { id: 'PH-37', tag: '{{altri_servizi}}', label: 'Altri Servizi Spot Aggiuntivi', example: 'Bonifica CSV (2026)', group: 'Ente', sourceField: 'altriServizi' },
+  { id: 'PH-38', tag: '{{mese_acquisto}}', label: 'Mese di Acquisto Ordine', example: 'Aprile', group: 'Ente', sourceField: 'meseAcquisto' },
+  { id: 'PH-39', tag: '{{telefoni_numeri}}', label: 'Solo Numeri di Telefono (senza intestatari)', example: '0362 3921, 0362 392215', group: 'Contatti', sourceField: 'telefoniNumeri' },
+  { id: 'PH-40', tag: '{{spid_provider}}', label: 'Provider SPID', example: 'Poste Italiane', group: 'Accesso', sourceField: 'spidProvider' },
+  { id: 'PH-41', tag: '{{spid_telefono_otp}}', label: 'Telefono OTP SPID', example: '335 9876543', group: 'Accesso', sourceField: 'spidTelefonoOtp' },
+  { id: 'PH-42', tag: '{{spid_note}}', label: 'Note Credenziali SPID', example: 'Accesso SPID Livello 2', group: 'Accesso', sourceField: 'spidNote' },
+  { id: 'PH-43', tag: '{{stato_non_pagate}}', label: 'Stato Singolo: Fatture Non Pagate', example: 'Sì', group: 'Materiale', sourceField: 'statoNonPagate' },
+  { id: 'PH-44', tag: '{{stato_003}}', label: 'Stato Singolo: Flusso 003', example: 'No', group: 'Materiale', sourceField: 'stato003' },
+  { id: 'PH-45', tag: '{{stato_password}}', label: 'Stato Singolo: Password Ricevuta', example: 'Sì', group: 'Materiale', sourceField: 'statoPassword' },
+  { id: 'PH-46', tag: '{{stato_export}}', label: 'Stato Singolo: Export Gestionale', example: 'In elaborazione 13/11/2026', group: 'Materiale', sourceField: 'statoExport' },
+  { id: 'PH-47', tag: '{{data_scadenza_materiale}}', label: 'Data Scadenza Consegna Materiale', example: '15/11/2026', group: 'Materiale', sourceField: 'dataScadenzaMateriale' },
+  { id: 'PH-48', tag: '{{data_ora_inizio_lavorazione}}', label: 'Data e Ora Inizio Lavorazione', example: '23/10/2026 09:15', group: 'Avanzamento', sourceField: 'dataOraInizioLavorazione' },
+  { id: 'PH-49', tag: '{{fatto_step_precedente}}', label: 'Step Precedente Completato (Sì/No)', example: 'Sì', group: 'Avanzamento', sourceField: 'fattoStepPrecedente' },
+  { id: 'PH-50', tag: '{{data_ora_report}}', label: 'Data e Ora Invio Report', example: '28/10/2026 16:45', group: 'Avanzamento', sourceField: 'dataOraReport' },
+  { id: 'PH-51', tag: '{{data_fattura}}', label: 'Data Fatturazione', example: '12/10/2026', group: 'Avanzamento', sourceField: 'dataFattura' },
+  { id: 'PH-52', tag: '{{finito}}', label: 'Ordine Finito (Sì/No)', example: 'No', group: 'Avanzamento', sourceField: 'finito' },
+  { id: 'PH-53', tag: '{{stato}}', label: 'Stato Lavorazione Ordine', example: 'In attesa materiale', group: 'Avanzamento', sourceField: 'stato' },
+  { id: 'PH-54', tag: '{{data_inserimento}}', label: 'Data Inserimento Scheda', example: '01/10/2026', group: 'Avanzamento', sourceField: 'dataInserimento' },
+  { id: 'PH-55', tag: '{{importo_totale}}', label: 'Importo Totale Servizi (€)', example: '€ 1.250,00', group: 'Avanzamento', sourceField: 'importoTotale' },
+];
+
 export const AVAILABLE_PLACEHOLDERS = DEFAULT_PLACEHOLDERS;
+
+const BUILTIN_TAG_TO_FIELD: Record<string, string> = (() => {
+  const map: Record<string, string> = {
+    '{{data_fotografia}}': 'dataSituazione',
+    '{{data_scadenza}}': 'dataScadenzaMateriale',
+  };
+  for (const ph of BASE_ORDER_BOOKMARKS) {
+    if (ph.tag && ph.sourceField && ph.sourceField !== 'custom') {
+      map[ph.tag.toLowerCase()] = ph.sourceField;
+    }
+  }
+  return map;
+})();
 
 export const formatDateIT = (dateStr?: string): string => {
   if (!dateStr) return 'N.D.';
@@ -792,13 +1022,23 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function buildOrderFieldValuesMap(order: Order): Record<string, string> {
+function formatEuroIT(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return '';
+  return `€ ${amount.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+export function buildOrderFieldValuesMap(order: Order): Record<string, string> {
   const todayStr = formatDateIT(new Date().toISOString());
   const dataAttivazioneStr = order.dataOraAttivazione ? formatDateIT(order.dataOraAttivazione) : 'Non ancora inviata';
   const dataSituazioneStr = getDataSituazioneTrimestre(order.trimestre, order.annoCompetenza);
   const emailDates = calculateOrderEmailDates(order);
 
-  const mat = order.materiale;
+  const mat = order.materiale || {
+    nonPagate: '-',
+    flusso003: '-',
+    passwordRicevuta: '-',
+    exportRicevuto: '-',
+  };
   const exportLabel =
     mat.exportRicevuto === 'In elaborazione' && mat.exportData
       ? `In elaborazione ${mat.exportData}`
@@ -808,30 +1048,58 @@ function buildOrderFieldValuesMap(order: Order): Record<string, string> {
   const mancantiStr = mancanti.length > 0 ? mancanti.join(', ') : 'Nessun materiale mancante (Tutto ricevuto)';
 
   const cleanName = cleanComuneName(order.nomeComune);
+  const comuneDi = cleanName ? `Comune di ${cleanName}` : '';
 
-  const primaryRef = order.referenti?.[0]?.nome || 'Gentile Referente';
-  const allRefs = order.referenti?.map((r) => r.nome + (r.ruolo ? ` (${r.ruolo})` : '')).join(', ') || 'Referente';
+  const validRefs = (order.referenti || []).filter((r) => r.nome && r.nome.trim());
+  const primaryRef = validRefs[0]?.nome?.trim() || 'Gentile Referente';
+  const primaryRefRole = validRefs[0]?.ruolo?.trim() || '';
+  const referentiNomi = validRefs.map((r) => r.nome.trim()).join(', ') || 'Gentili Referenti';
+  const allRefs =
+    validRefs.map((r) => r.nome.trim() + (r.ruolo ? ` (${r.ruolo.trim()})` : '')).join(', ') || 'Referente';
+  const referentiElenco =
+    validRefs
+      .map((r) => `- ${r.nome.trim()}${r.ruolo ? ` (${r.ruolo.trim()})` : ''}`)
+      .join('\n') || '- Referente';
 
   const primaryEmail = order.emails?.[0] || '';
   const allEmails = order.emails?.join(', ') || '';
 
-  const primaryTel = order.telefoni?.[0]
-    ? `${order.telefoni[0].numero}${order.telefoni[0].intestatario ? ` (${order.telefoni[0].intestatario})` : ''}`
+  const validTels = (order.telefoni || []).filter((t) => t.numero && t.numero.trim());
+  const primaryTel = validTels[0]
+    ? `${validTels[0].numero}${validTels[0].intestatario ? ` (${validTels[0].intestatario})` : ''}`
     : '';
-
-  const allTels = order.telefoni
-    ?.map((t) => `${t.numero}${t.intestatario ? ` (${t.intestatario})` : ''}`)
-    .join(', ') || '';
+  const allTels = validTels
+    .map((t) => `${t.numero}${t.intestatario ? ` (${t.intestatario})` : ''}`)
+    .join(', ');
+  const telefoniNumeri = validTels.map((t) => t.numero.trim()).join(', ');
 
   const tipoCredStr =
     order.credenziali?.tipo === 'SPID'
       ? `SPID (${order.credenziali.spidProvider || 'Provider non spec.'})`
       : 'MEF';
 
+  const altriServiziStr =
+    (order.altriServizi || [])
+      .filter((s) => s.nome && s.nome.trim())
+      .map((s) => `${s.nome.trim()}${s.valore ? ` (${s.valore.trim()})` : ''}`)
+      .join(', ') || 'Nessuno';
+
+  const totalCost =
+    (Number(order.costiServizi?.importoArretrati) || 0) +
+    (Number(order.costiServizi?.importoAllineamento) || 0) +
+    (Number(order.costiServizi?.importoScadenze) || 0) +
+    (Number(order.costiServizi?.importoAltriServizi) || 0) +
+    (order.altriServizi || []).reduce((acc, s) => acc + (Number(s.importo) || 0), 0);
+
   return {
     nomeComune: cleanName,
+    comuneDi,
     anniAllineare: order.anniAllineare || '',
     anniScadenze: order.anniScadenze || 'Non acquistato',
+    servizioScadenzeAcquistato: order.servizioScadenze?.acquistato || 'No',
+    servizioScadenzeCompletato: order.servizioScadenze?.completato || 'No',
+    altriServizi: altriServiziStr,
+    meseAcquisto: order.meseAcquisto || '',
     dataSituazione: dataSituazioneStr,
     dataNonPagate: emailDates.dataNonPagate,
     data003Da: emailDates.data003Da,
@@ -847,22 +1115,95 @@ function buildOrderFieldValuesMap(order: Order): Record<string, string> {
     nomeUtente: order.credenziali?.nomeUtente || '',
     password: order.credenziali?.password || '',
     tipoCredenziali: tipoCredStr,
+    spidProvider: order.credenziali?.spidProvider || '',
+    spidTelefonoOtp: order.credenziali?.spidTelefonoOtp || '',
+    spidNote: order.credenziali?.spidNote || '',
     referente: primaryRef,
+    referenteRuolo: primaryRefRole,
+    referentiNomi,
     referenti: allRefs,
+    referentiElenco,
     email: primaryEmail,
     emails: allEmails,
     telefono: primaryTel,
     telefoni: allTels,
+    telefoniNumeri,
     materialeInviato: matSummary,
     materialeMancanteElenco: mancantiStr,
+    statoNonPagate: mat.nonPagate || '-',
+    stato003: mat.flusso003 || '-',
+    statoPassword: mat.passwordRicevuta || '-',
+    statoExport: exportLabel || '-',
+    dataScadenzaMateriale: order.dataScadenzaMateriale ? formatDateIT(order.dataScadenzaMateriale) : '',
+    dataOraInizioLavorazione: order.dataOraInizioLavorazione ? formatDateIT(order.dataOraInizioLavorazione) : '',
     dataOraAttivazione: dataAttivazioneStr,
+    fattoStepPrecedente: order.fattoStepPrecedente || 'No',
     dataOraReport: order.dataOraReport || '',
     dataFattura: order.dataFattura || '',
+    finito: order.finito || 'No',
+    dataInserimento: order.dataInserimento ? formatDateIT(order.dataInserimento) : '',
     dataOdierna: todayStr,
     stato: order.stato || '',
+    importoTotale: formatEuroIT(totalCost),
     note: order.note || '',
   };
 }
+
+function resolveEmbeddedOrderTags(
+  rawText: string,
+  fieldValues: Record<string, string>,
+  customPlaceholders?: PlaceholderDefinition[],
+  visited: Set<string> = new Set(),
+  depth = 0
+): string {
+  if (!rawText || depth >= 4 || !rawText.includes('{{')) return rawText;
+
+  let resolved = rawText;
+
+  if (customPlaceholders && customPlaceholders.length > 0) {
+    const sorted = [...customPlaceholders]
+      .filter((p) => Boolean(p.tag))
+      .sort((a, b) => b.tag.length - a.tag.length);
+
+    for (const ph of sorted) {
+      const tagKey = ph.tag.toLowerCase();
+      if (visited.has(tagKey)) continue;
+      const re = new RegExp(escapeRegExp(ph.tag), 'gi');
+      if (!re.test(resolved)) continue;
+
+      let val = ph.customValue ?? '';
+      if (ph.sourceField && ph.sourceField !== 'custom') {
+        val = fieldValues[ph.sourceField] ?? ph.customValue ?? '';
+      } else if (val.includes('{{')) {
+        const nextVisited = new Set(visited);
+        nextVisited.add(tagKey);
+        val = resolveEmbeddedOrderTags(val, fieldValues, customPlaceholders, nextVisited, depth + 1);
+      }
+      resolved = resolved.replace(new RegExp(escapeRegExp(ph.tag), 'gi'), () => val);
+    }
+  }
+
+  resolved = resolved.replace(/\{\{[a-z0-9_]+\}\}/gi, (match) => {
+    const fk = BUILTIN_TAG_TO_FIELD[match.toLowerCase()];
+    return fk ? (fieldValues[fk] ?? '') : match;
+  });
+
+  return resolved;
+}
+
+export const resolveSinglePlaceholderPreview = (
+  ph: Pick<PlaceholderDefinition, 'tag' | 'sourceField' | 'customValue'>,
+  order: Order,
+  allPlaceholders?: PlaceholderDefinition[]
+): string => {
+  const fieldValues = buildOrderFieldValuesMap(order);
+  if (ph.sourceField && ph.sourceField !== 'custom') {
+    return fieldValues[ph.sourceField] ?? ph.customValue ?? '';
+  }
+  const visited = new Set<string>();
+  if (ph.tag) visited.add(ph.tag.toLowerCase());
+  return resolveEmbeddedOrderTags(ph.customValue || '', fieldValues, allPlaceholders, visited, 0);
+};
 
 export const renderTemplateText = (
   text: string,
@@ -872,56 +1213,7 @@ export const renderTemplateText = (
   if (!text) return '';
 
   const fieldValues = buildOrderFieldValuesMap(order);
-  let result = text;
-
-  // Apply user-managed / edited placeholders first (supports renamed tags and custom values)
-  if (customPlaceholders && customPlaceholders.length > 0) {
-    for (const ph of customPlaceholders) {
-      if (!ph.tag) continue;
-      let val = ph.customValue ?? '';
-      if (ph.sourceField && ph.sourceField !== 'custom') {
-        val = fieldValues[ph.sourceField] ?? ph.customValue ?? '';
-      }
-      result = result.replace(new RegExp(escapeRegExp(ph.tag), 'gi'), val);
-    }
-  }
-
-  // Fallback for any standard built-in tags still present in existing templates
-  result = result.replace(/\{\{nome_comune\}\}/gi, fieldValues.nomeComune);
-  result = result.replace(/\{\{anni_allineare\}\}/gi, fieldValues.anniAllineare);
-  result = result.replace(/\{\{anni_scadenze\}\}/gi, fieldValues.anniScadenze);
-  result = result.replace(/\{\{data_situazione\}\}/gi, fieldValues.dataSituazione);
-  result = result.replace(/\{\{data_fotografia\}\}/gi, fieldValues.dataSituazione);
-  result = result.replace(/\{\{data_non_pagate\}\}/gi, fieldValues.dataNonPagate);
-  result = result.replace(/\{\{data_003_da\}\}/gi, fieldValues.data003Da);
-  result = result.replace(/\{\{data_003_a\}\}/gi, fieldValues.data003A);
-  result = result.replace(/\{\{periodo_003\}\}/gi, fieldValues.periodo003);
-  result = result.replace(/\{\{anni_arretrati\}\}/gi, fieldValues.anniArretrati);
-  result = result.replace(/\{\{nota_arretrati_pre_2019\}\}/gi, fieldValues.notaArretratiPre2019);
-  result = result.replace(/\{\{richiesta_materiale_avvio\}\}/gi, fieldValues.richiestaMaterialeAvvio);
-  result = result.replace(/\{\{richiesta_materiale_mancante\}\}/gi, fieldValues.richiestaMaterialeMancante);
-  result = result.replace(/\{\{gestionale\}\}/gi, fieldValues.gestionale);
-  result = result.replace(/\{\{anno_competenza\}\}/gi, fieldValues.annoCompetenza);
-  result = result.replace(/\{\{trimestre\}\}/gi, fieldValues.trimestre);
-  result = result.replace(/\{\{nome_utente\}\}/gi, fieldValues.nomeUtente);
-  result = result.replace(/\{\{password\}\}/gi, fieldValues.password);
-  result = result.replace(/\{\{tipo_credenziali\}\}/gi, fieldValues.tipoCredenziali);
-  result = result.replace(/\{\{referente\}\}/gi, fieldValues.referente);
-  result = result.replace(/\{\{referenti\}\}/gi, fieldValues.referenti);
-  result = result.replace(/\{\{email\}\}/gi, fieldValues.email);
-  result = result.replace(/\{\{emails\}\}/gi, fieldValues.emails);
-  result = result.replace(/\{\{telefono\}\}/gi, fieldValues.telefono);
-  result = result.replace(/\{\{telefoni\}\}/gi, fieldValues.telefoni);
-  result = result.replace(/\{\{materiale_inviato\}\}/gi, fieldValues.materialeInviato);
-  result = result.replace(/\{\{materiale_mancante_elenco\}\}/gi, fieldValues.materialeMancanteElenco);
-  result = result.replace(/\{\{data_ora_attivazione\}\}/gi, fieldValues.dataOraAttivazione);
-  result = result.replace(/\{\{data_ora_report\}\}/gi, fieldValues.dataOraReport);
-  result = result.replace(/\{\{data_fattura\}\}/gi, fieldValues.dataFattura);
-  result = result.replace(/\{\{data_odierna\}\}/gi, fieldValues.dataOdierna);
-  result = result.replace(/\{\{stato\}\}/gi, fieldValues.stato);
-  result = result.replace(/\{\{note\}\}/gi, fieldValues.note);
-
-  return result;
+  return resolveEmbeddedOrderTags(text, fieldValues, customPlaceholders, new Set(), 0);
 };
 
 export const renderTemplateHtml = (
@@ -937,49 +1229,20 @@ export const renderTemplateHtml = (
   const toSafeHtmlVal = (val: string) => escapeHtml(val).replace(/\r?\n/g, '<br>');
 
   if (customPlaceholders && customPlaceholders.length > 0) {
-    for (const ph of customPlaceholders) {
-      if (!ph.tag) continue;
-      let val = ph.customValue ?? '';
-      if (ph.sourceField && ph.sourceField !== 'custom') {
-        val = fieldValues[ph.sourceField] ?? ph.customValue ?? '';
-      }
-      result = result.replace(new RegExp(escapeRegExp(ph.tag), 'gi'), toSafeHtmlVal(val));
+    const sorted = [...customPlaceholders]
+      .filter((p) => Boolean(p.tag))
+      .sort((a, b) => b.tag.length - a.tag.length);
+
+    for (const ph of sorted) {
+      const val = resolveSinglePlaceholderPreview(ph, order, customPlaceholders);
+      result = result.replace(new RegExp(escapeRegExp(ph.tag), 'gi'), () => toSafeHtmlVal(val));
     }
   }
 
-  result = result.replace(/\{\{nome_comune\}\}/gi, toSafeHtmlVal(fieldValues.nomeComune));
-  result = result.replace(/\{\{anni_allineare\}\}/gi, toSafeHtmlVal(fieldValues.anniAllineare));
-  result = result.replace(/\{\{anni_scadenze\}\}/gi, toSafeHtmlVal(fieldValues.anniScadenze));
-  result = result.replace(/\{\{data_situazione\}\}/gi, toSafeHtmlVal(fieldValues.dataSituazione));
-  result = result.replace(/\{\{data_fotografia\}\}/gi, toSafeHtmlVal(fieldValues.dataSituazione));
-  result = result.replace(/\{\{data_non_pagate\}\}/gi, toSafeHtmlVal(fieldValues.dataNonPagate));
-  result = result.replace(/\{\{data_003_da\}\}/gi, toSafeHtmlVal(fieldValues.data003Da));
-  result = result.replace(/\{\{data_003_a\}\}/gi, toSafeHtmlVal(fieldValues.data003A));
-  result = result.replace(/\{\{periodo_003\}\}/gi, toSafeHtmlVal(fieldValues.periodo003));
-  result = result.replace(/\{\{anni_arretrati\}\}/gi, toSafeHtmlVal(fieldValues.anniArretrati));
-  result = result.replace(/\{\{nota_arretrati_pre_2019\}\}/gi, toSafeHtmlVal(fieldValues.notaArretratiPre2019));
-  result = result.replace(/\{\{richiesta_materiale_avvio\}\}/gi, toSafeHtmlVal(fieldValues.richiestaMaterialeAvvio));
-  result = result.replace(/\{\{richiesta_materiale_mancante\}\}/gi, toSafeHtmlVal(fieldValues.richiestaMaterialeMancante));
-  result = result.replace(/\{\{gestionale\}\}/gi, toSafeHtmlVal(fieldValues.gestionale));
-  result = result.replace(/\{\{anno_competenza\}\}/gi, toSafeHtmlVal(fieldValues.annoCompetenza));
-  result = result.replace(/\{\{trimestre\}\}/gi, toSafeHtmlVal(fieldValues.trimestre));
-  result = result.replace(/\{\{nome_utente\}\}/gi, toSafeHtmlVal(fieldValues.nomeUtente));
-  result = result.replace(/\{\{password\}\}/gi, toSafeHtmlVal(fieldValues.password));
-  result = result.replace(/\{\{tipo_credenziali\}\}/gi, toSafeHtmlVal(fieldValues.tipoCredenziali));
-  result = result.replace(/\{\{referente\}\}/gi, toSafeHtmlVal(fieldValues.referente));
-  result = result.replace(/\{\{referenti\}\}/gi, toSafeHtmlVal(fieldValues.referenti));
-  result = result.replace(/\{\{email\}\}/gi, toSafeHtmlVal(fieldValues.email));
-  result = result.replace(/\{\{emails\}\}/gi, toSafeHtmlVal(fieldValues.emails));
-  result = result.replace(/\{\{telefono\}\}/gi, toSafeHtmlVal(fieldValues.telefono));
-  result = result.replace(/\{\{telefoni\}\}/gi, toSafeHtmlVal(fieldValues.telefoni));
-  result = result.replace(/\{\{materiale_inviato\}\}/gi, toSafeHtmlVal(fieldValues.materialeInviato));
-  result = result.replace(/\{\{materiale_mancante_elenco\}\}/gi, toSafeHtmlVal(fieldValues.materialeMancanteElenco));
-  result = result.replace(/\{\{data_ora_attivazione\}\}/gi, toSafeHtmlVal(fieldValues.dataOraAttivazione));
-  result = result.replace(/\{\{data_ora_report\}\}/gi, toSafeHtmlVal(fieldValues.dataOraReport));
-  result = result.replace(/\{\{data_fattura\}\}/gi, toSafeHtmlVal(fieldValues.dataFattura));
-  result = result.replace(/\{\{data_odierna\}\}/gi, toSafeHtmlVal(fieldValues.dataOdierna));
-  result = result.replace(/\{\{stato\}\}/gi, toSafeHtmlVal(fieldValues.stato));
-  result = result.replace(/\{\{note\}\}/gi, toSafeHtmlVal(fieldValues.note));
+  result = result.replace(/\{\{[a-z0-9_]+\}\}/gi, (match) => {
+    const fk = BUILTIN_TAG_TO_FIELD[match.toLowerCase()];
+    return fk ? toSafeHtmlVal(fieldValues[fk] ?? '') : match;
+  });
 
   return result;
 };

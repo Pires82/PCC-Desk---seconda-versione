@@ -1,4 +1,4 @@
-import { Order, EmailTemplate, AutomationRule, EmailLog, PlaceholderDefinition, DriveSyncTarget, SecurityConfig } from '../types';
+import { Order, EmailTemplate, AutomationRule, EmailLog, PlaceholderDefinition, DriveSyncTarget, SecurityConfig, QueuedEmail } from '../types';
 import { INITIAL_ORDERS, INITIAL_TEMPLATES, INITIAL_RULES, INITIAL_LOGS } from '../data/initialData';
 import { DEFAULT_PLACEHOLDERS } from './emailRenderer';
 
@@ -15,6 +15,7 @@ const STORAGE_KEYS = {
   FILTER_PRESETS: 'omniadesk_filter_presets_v4',
   SETUP_COMPLETED: 'omniadesk_setup_completed_v1',
   SHARED_WORK_EMAIL: 'omniadesk_shared_work_email_v1',
+  QUEUED_EMAILS: 'omniadesk_queued_emails_v1',
 };
 
 export const loadSharedWorkEmail = (): string => {
@@ -259,6 +260,26 @@ export const saveFilterPresets = (presets: SavedFilterPreset[]): void => {
     localStorage.setItem(STORAGE_KEYS.FILTER_PRESETS, JSON.stringify(presets));
   } catch (e) {
     console.error('Failed to save filter presets', e);
+  }
+};
+
+export const loadQueuedEmails = (): QueuedEmail[] => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.QUEUED_EMAILS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    console.error('Failed to load queued emails', e);
+    return [];
+  }
+};
+
+export const saveQueuedEmails = (queue: QueuedEmail[]): void => {
+  try {
+    localStorage.setItem(STORAGE_KEYS.QUEUED_EMAILS, JSON.stringify(queue.slice(0, 500)));
+  } catch (e) {
+    console.error('Failed to save queued emails', e);
   }
 };
 

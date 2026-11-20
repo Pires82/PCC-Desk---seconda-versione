@@ -15,6 +15,7 @@ import {
   getMaterialConditionLabel,
   evaluateRuleForOrder,
   renderEmail,
+  buildQueueItemsForRules,
 } from '../utils/emailRenderer';
 import {
   checkOutlookBridgeHealth,
@@ -70,7 +71,10 @@ interface AutomationTabProps {
   onOpenNewRuleModal: () => void;
   onEditRule: (rule: AutomationRule) => void;
   onSetQueuedEmails: React.Dispatch<React.SetStateAction<QueuedEmail[]>>;
-  onLogSent: (log: EmailLog) => void;
+  onLogSent: (log: EmailLog, targetOrderId?: string) => void;
+  autoSchedulerEnabled?: boolean;
+  onChangeAutoSchedulerEnabled?: (enabled: boolean) => void;
+  onScanRules?: (options?: { ignoreScheduleDate?: boolean }) => QueuedEmail[];
 }
 
 export const AutomationTab: React.FC<AutomationTabProps> = ({
@@ -91,6 +95,9 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
   onEditRule,
   onSetQueuedEmails,
   onLogSent,
+  autoSchedulerEnabled,
+  onChangeAutoSchedulerEnabled,
+  onScanRules,
 }) => {
   const [lastCheckMessage, setLastCheckMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -100,7 +107,8 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
   const [checkingBridge, setCheckingBridge] = useState(false);
   const [isMassDispatching, setIsMassDispatching] = useState<'send' | 'draft' | null>(null);
   const [dispatchingItemId, setDispatchingItemId] = useState<string | null>(null);
-  const [autoSchedulerEnabled, setAutoSchedulerEnabled] = useState(true);
+  const [localAutoScheduler, setLocalAutoScheduler] = useState(true);
+  const effectiveAutoScheduler = autoSchedulerEnabled ?? localAutoScheduler;
 
   const probeOutlookBridge = useCallback(async () => {
     setCheckingBridge(true);
@@ -142,58 +150,24 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
         return [];
       }
 
-      const newQueue: QueuedEmail[] = [];
-
-      activeRules.forEach((rule) => {
-        const template = templates.find((t) => t.id === rule.templateId);
-        if (!template) return;
-
-        orders.forEach((order) => {
-          const evalRes = evaluateRuleForOrder(rule, order, {
-            currentYear,
-            currentQuarter,
-            ignoreScheduleDate,
-          });
-          if (!evalRes.matches) return;
-
-          const alreadyInQueue = queuedEmails.some(
-            (q) =>
-              q.ordineId === order.id &&
-              q.templateId === template.id &&
-              q.stato === 'In attesa'
-          );
-          const alreadyAddedNow = newQueue.some(
-            (q) => q.ordineId === order.id && q.templateId === template.id
-          );
-          if (alreadyInQueue || alreadyAddedNow) return;
-
-          const rendered = renderEmail(template, order, placeholders);
-          newQueue.push({
-            id: `QUEUE-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
-            ordineId: order.id,
-            nomeComune: order.nomeComune,
-            destinatarioEmail: rendered.to || order.emails?.join('; ') || '',
-            templateId: template.id,
-            templateNome: template.nome,
-            regolaId: rule.id,
-            regolaNome: rule.nome,
-            oggetto: rendered.subject,
-            corpo: rendered.body,
-            corpoHtml: rendered.bodyHtml,
-            dataCreazione: new Date().toISOString(),
-            dataProgrammata: rule.dataOraProgrammata || new Date().toISOString(),
-            stato: 'In attesa',
-            motivo: evalRes.reason,
-            sequenzaId: rule.sequenzaId,
-            sequenzaStep: rule.sequenzaStep,
-            modalitaInvioM365: rule.modalitaInvioM365,
-          });
-        });
-      });
-
-      if (newQueue.length > 0) {
-        onSetQueuedEmails((prev) => [...prev, ...newQueue]);
-      }
+      const newQueue = onScanRules
+        ? onScanRules({ ignoreScheduleDate })
+        : (() => {
+            const added = buildQueueItemsForRules({
+              rules,
+              templates,
+              orders,
+              existingQueue: queuedEmails,
+              placeholders,
+              currentYear,
+              currentQuarter,
+              ignoreScheduleDate,
+            });
+            if (added.length > 0) {
+              onSetQueuedEmails((prev) => [...prev, ...added]);
+            }
+            return added;
+          })();
 
       if (!silent) {
         setLastCheckMessage(
@@ -208,17 +182,17 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
 
       return newQueue;
     },
-    [rules, templates, orders, currentYear, currentQuarter, queuedEmails, placeholders, onSetQueuedEmails]
+    [rules, templates, orders, currentYear, currentQuarter, queuedEmails, placeholders, onSetQueuedEmails, onScanRules]
   );
 
-  // Automatic minute scheduler for scheduled date rules (e.g. 01/01/2027)
+  // Local fallback timer only if AutomationTab is rendered standalone without App-level scheduler
   useEffect(() => {
-    if (!autoSchedulerEnabled) return;
+    if (onScanRules || !effectiveAutoScheduler) return;
     const interval = setInterval(() => {
       scanRulesIntoQueue({ silent: true, ignoreScheduleDate: false });
     }, 60 * 1000);
     return () => clearInterval(interval);
-  }, [autoSchedulerEnabled, scanRulesIntoQueue]);
+  }, [onScanRules, effectiveAutoScheduler, scanRulesIntoQueue]);
 
   // Stamp activation / reminder progress on Order after dispatch
   const applyOrderPostSendUpdate = (item: QueuedEmail) => {
@@ -238,16 +212,17 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
     const dStr = now.toLocaleDateString('it-IT');
     const tStr = now.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
     const isoNow = now.toISOString();
+    const template = templates.find((t) => t.id === item.templateId);
 
     const isAvvio =
       item.sequenzaStep === 1 ||
       rule?.condizioneMateriale === 'attivazione_da_inviare' ||
-      item.templateNome.toLowerCase().includes('avvio');
+      template?.categoria === 'Avvio';
 
     if (isAvvio) {
       onUpdateOrder({
         ...order,
-        dataOraAttivazione: order.dataOraAttivazione || `${dStr} ${tStr}`,
+        dataOraAttivazione: order.dataOraAttivazione?.trim() ? order.dataOraAttivazione : `${dStr} ${tStr}`,
         ultimoInvio: isoNow,
         stepSequenzaCompletato: Math.max(order.stepSequenzaCompletato || 0, 1),
         stato: order.stato === 'In attesa materiale' ? 'Servizio attivo' : order.stato,
@@ -289,7 +264,7 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
       canale: 'Outlook Desktop (.eml)',
       stato: 'Successo',
       note: `Preparata per Outlook Desktop: ${item.motivo}`,
-    });
+    }, item.ordineId);
 
     applyOrderPostSendUpdate(item);
   };
@@ -313,7 +288,7 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
       canale: 'Outlook Web',
       stato: 'Successo',
       note: `Compositore Outlook Web aperto: ${item.motivo}`,
-    });
+    }, item.ordineId);
 
     applyOrderPostSendUpdate(item);
   };
@@ -353,7 +328,7 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
         canale: 'Programma Outlook PC',
         stato: mode === 'send' ? 'Successo' : 'Bozza creata',
         note: `${res.status} (Mittente: ${res.usedAccount || outlookSenderEmail || 'predefinito'}): ${item.motivo}`,
-      });
+      }, item.ordineId);
 
       if (mode === 'send') {
         applyOrderPostSendUpdate(item);
@@ -668,8 +643,14 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
             <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
-                checked={autoSchedulerEnabled}
-                onChange={(e) => setAutoSchedulerEnabled(e.target.checked)}
+                checked={effectiveAutoScheduler}
+                onChange={(e) => {
+                  if (onChangeAutoSchedulerEnabled) {
+                    onChangeAutoSchedulerEnabled(e.target.checked);
+                  } else {
+                    setLocalAutoScheduler(e.target.checked);
+                  }
+                }}
                 className="w-3.5 h-3.5 rounded text-blue-600 cursor-pointer"
               />
               <span>Controllo Automatico</span>

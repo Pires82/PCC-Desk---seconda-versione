@@ -155,7 +155,7 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
                 Salvataggio Excel su Google Drive (Multi-Utenza) & Altre Piattaforme
               </h3>
               <p className="text-xs text-emerald-100">
-                Esporta e mantieni aggiornato in tempo reale il foglio Excel colorato (.xlsx) su più account Drive, OneDrive, Dropbox o PC.
+                Esporta e mantieni aggiornato in tempo reale il file Excel (.xlsx) con colonna Trimestre e fogli separati per ciascun trimestre su Drive, OneDrive, Dropbox o PC.
               </p>
             </div>
           </div>

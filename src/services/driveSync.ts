@@ -52,7 +52,7 @@ export async function syncWorkbookToGoogleDriveAccount(params: {
     throw new Error(`Sessione Google Drive scaduta per ${target.email}. Riconnetti l'utenza.`);
   }
 
-  const buffer = await buildOrdersXLSXBuffer(orders, currentYear);
+  const buffer = await buildOrdersXLSXBuffer(orders, currentYear, { multiTabByQuarter: true });
   const metadata = {
     name: target.fileName || `PCCDesk_Lavorazioni_${currentYear}.xlsx`,
     mimeType: XLSX_MIME,
@@ -149,7 +149,7 @@ export async function writeWorkbookToLocalHandle(
   orders: Order[],
   currentYear: number
 ): Promise<string> {
-  const buffer = await buildOrdersXLSXBuffer(orders, currentYear);
+  const buffer = await buildOrdersXLSXBuffer(orders, currentYear, { multiTabByQuarter: true });
   const writable = await handle.createWritable();
   await writable.write(buffer);
   await writable.close();

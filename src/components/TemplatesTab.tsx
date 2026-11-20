@@ -2,10 +2,12 @@ import React, { useState, useRef, useEffect } from 'react';
 import { EmailTemplate, Order, TemplateCategoria, PlaceholderDefinition, PlaceholderGroup } from '../types';
 import {
   DEFAULT_PLACEHOLDERS,
+  BASE_ORDER_BOOKMARKS,
   PLACEHOLDER_SOURCE_FIELDS,
   renderEmail,
   getDataSituazioneTrimestre,
   calculateOrderEmailDates,
+  resolveSinglePlaceholderPreview,
 } from '../utils/emailRenderer';
 import { triggerFileDownload } from '../utils/storage';
 import {
@@ -38,6 +40,9 @@ import {
   AlignRight,
   AlignJustify,
   Eraser,
+  Bookmark,
+  Search,
+  Sparkles,
 } from 'lucide-react';
 
 interface TemplatesTabProps {
@@ -81,6 +86,12 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
 
   // Placeholder manager state
   const [managePlaceholdersMode, setManagePlaceholdersMode] = useState(false);
+  const [showBaseBookmarksCatalog, setShowBaseBookmarksCatalog] = useState(false);
+  const [baseCatalogSearch, setBaseCatalogSearch] = useState('');
+  const [baseCatalogGroup, setBaseCatalogGroup] = useState<'Tutti' | PlaceholderGroup>('Tutti');
+  const [placeholderSearch, setPlaceholderSearch] = useState('');
+  const [confirmRestoreDefaults, setConfirmRestoreDefaults] = useState(false);
+  const [phFormError, setPhFormError] = useState<string | null>(null);
   const [editingPhId, setEditingPhId] = useState<string | null>(null);
   const [phDraft, setPhDraft] = useState<{
     tag: string;
@@ -121,6 +132,7 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
   const subjectInputRef = useRef<HTMLInputElement>(null);
   const bodyEditorRef = useRef<HTMLDivElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
+  const customValueTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const getInitialEditorHtml = (tpl: EmailTemplate): string => {
     if (tpl.corpoHtml && tpl.corpoHtml.trim()) {
@@ -452,12 +464,12 @@ Ufficio Gestione Servizi`;
   };
 
   const handleStartNewPlaceholder = () => {
-    setManagePlaceholdersMode(true);
+    setPhFormError(null);
     setEditingPhId('__NEW__');
     setPhDraft({
-      tag: '{{nuovo_campo}}',
-      label: 'Nuovo Segnaposto',
-      example: 'Valore personalizzato',
+      tag: '{{mio_segnaposto}}',
+      label: '',
+      example: '',
       group: 'Personalizzato',
       sourceField: 'custom',
       customValue: '',
@@ -465,6 +477,7 @@ Ufficio Gestione Servizi`;
   };
 
   const handleStartEditPlaceholder = (ph: PlaceholderDefinition) => {
+    setPhFormError(null);
     setManagePlaceholdersMode(true);
     setEditingPhId(ph.id);
     setPhDraft({
@@ -477,20 +490,48 @@ Ufficio Gestione Servizi`;
     });
   };
 
+  const insertOrderTagIntoCustomValue = (orderTag: string) => {
+    const textarea = customValueTextareaRef.current;
+    if (!textarea) {
+      setPhDraft((prev) => ({
+        ...prev,
+        customValue: prev.customValue ? `${prev.customValue} ${orderTag}` : orderTag,
+      }));
+      return;
+    }
+    const start = textarea.selectionStart ?? phDraft.customValue.length;
+    const end = textarea.selectionEnd ?? phDraft.customValue.length;
+    const current = phDraft.customValue;
+    const nextVal = current.substring(0, start) + orderTag + current.substring(end);
+    setPhDraft((prev) => ({ ...prev, customValue: nextVal }));
+    setTimeout(() => {
+      textarea.focus();
+      textarea.setSelectionRange(start + orderTag.length, start + orderTag.length);
+    }, 20);
+  };
+
   const handleSavePlaceholderDraft = () => {
+    setPhFormError(null);
     const formattedTag = normalizePlaceholderTag(phDraft.tag);
     if (!formattedTag) {
-      alert('Inserisci un nome valido per il tag del segnaposto.');
+      setPhFormError('Inserisci un nome valido per il tag del segnaposto (es. {{saluto_referenti}}).');
+      return;
+    }
+    const duplicate = placeholders.find(
+      (p) => p.tag.toLowerCase() === formattedTag.toLowerCase() && p.id !== editingPhId
+    );
+    if (duplicate) {
+      setPhFormError(`Esiste già un segnaposto con il tag ${formattedTag} (${duplicate.label}).`);
       return;
     }
     const cleanLabel = phDraft.label.trim() || formattedTag;
 
     if (editingPhId === '__NEW__') {
       const created: PlaceholderDefinition = {
-        id: `PH-${Date.now().toString().slice(-6)}`,
+        id: `PH-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5)}`,
         tag: formattedTag,
         label: cleanLabel,
-        example: phDraft.example.trim() || phDraft.customValue.trim() || 'Esempio',
+        example: phDraft.example.trim() || phDraft.customValue.trim().slice(0, 120) || 'Personalizzato',
         group: phDraft.group,
         sourceField: phDraft.sourceField,
         customValue: phDraft.sourceField === 'custom' ? phDraft.customValue : '',
@@ -516,19 +557,46 @@ Ufficio Gestione Servizi`;
   };
 
   const handleDeletePlaceholder = (ph: PlaceholderDefinition) => {
-    if (!confirm(`Vuoi eliminare definitivamente il segnaposto "${ph.tag}" (${ph.label})?`)) {
-      return;
-    }
     onSavePlaceholders(placeholders.filter((p) => p.id !== ph.id));
     if (editingPhId === ph.id) setEditingPhId(null);
   };
 
-  const handleRestoreDefaultPlaceholders = () => {
-    if (!confirm('Vuoi ripristinare tutti i segnaposto predefiniti originali?')) {
-      return;
+  const handleToggleBaseBookmark = (basePh: PlaceholderDefinition) => {
+    const exists = placeholders.some((p) => p.tag.toLowerCase() === basePh.tag.toLowerCase());
+    if (exists) {
+      onSavePlaceholders(
+        placeholders.filter((p) => p.tag.toLowerCase() !== basePh.tag.toLowerCase())
+      );
+    } else {
+      const idTaken = placeholders.some((p) => p.id === basePh.id);
+      const nextItem: PlaceholderDefinition = idTaken
+        ? { ...basePh, id: `PH-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5)}` }
+        : { ...basePh };
+      onSavePlaceholders([...placeholders, nextItem]);
     }
+  };
+
+  const handleAddAllMissingBaseBookmarks = () => {
+    const existingTags = new Set(placeholders.map((p) => p.tag.toLowerCase()));
+    const existingIds = new Set(placeholders.map((p) => p.id));
+    const toAdd: PlaceholderDefinition[] = [];
+    for (const basePh of BASE_ORDER_BOOKMARKS) {
+      if (existingTags.has(basePh.tag.toLowerCase())) continue;
+      const safeId = existingIds.has(basePh.id)
+        ? `PH-${Date.now().toString().slice(-5)}-${Math.random().toString(36).slice(2, 5)}`
+        : basePh.id;
+      existingIds.add(safeId);
+      toAdd.push({ ...basePh, id: safeId });
+    }
+    if (toAdd.length > 0) {
+      onSavePlaceholders([...placeholders, ...toAdd]);
+    }
+  };
+
+  const handleRestoreDefaultPlaceholders = () => {
     onSavePlaceholders(DEFAULT_PLACEHOLDERS);
     setEditingPhId(null);
+    setConfirmRestoreDefaults(false);
   };
 
   const DYNAMIC_DATE_PH_IDS = ['PH-23', 'PH-24', 'PH-25', 'PH-26', 'PH-27', 'PH-28', 'PH-29', 'PH-30'];
@@ -547,10 +615,34 @@ Ufficio Gestione Servizi`;
     return t.categoria === categoryFilter;
   });
 
-  // Filter placeholders
+  // Filter active placeholders
   const filteredPlaceholders = placeholders.filter((ph) => {
-    if (placeholderFilter === 'Tutti') return true;
-    return ph.group === placeholderFilter;
+    if (placeholderFilter !== 'Tutti' && ph.group !== placeholderFilter) return false;
+    const q = placeholderSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      ph.tag.toLowerCase().includes(q) ||
+      ph.label.toLowerCase().includes(q) ||
+      (ph.customValue || '').toLowerCase().includes(q)
+    );
+  });
+
+  // Base catalog stats & filtering
+  const activeTagSet = new Set(placeholders.map((p) => p.tag.toLowerCase()));
+  const activeBaseBookmarksCount = BASE_ORDER_BOOKMARKS.filter((b) =>
+    activeTagSet.has(b.tag.toLowerCase())
+  ).length;
+  const missingBaseBookmarksCount = BASE_ORDER_BOOKMARKS.length - activeBaseBookmarksCount;
+
+  const filteredBaseCatalog = BASE_ORDER_BOOKMARKS.filter((ph) => {
+    if (baseCatalogGroup !== 'Tutti' && ph.group !== baseCatalogGroup) return false;
+    const q = baseCatalogSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      ph.tag.toLowerCase().includes(q) ||
+      ph.label.toLowerCase().includes(q) ||
+      (ph.sourceField || '').toLowerCase().includes(q)
+    );
   });
 
   // Order for live preview
@@ -845,11 +937,26 @@ Ufficio Gestione Servizi`;
                   )}
                   <button
                     type="button"
+                    onClick={() => setShowBaseBookmarksCatalog((v) => !v)}
+                    title="Scegli quali segnalibri base dei dati Ordini (Referenti, Ente, Materiale, Credenziali, Date) aggiungere o eliminare"
+                    className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-md border cursor-pointer transition ${
+                      showBaseBookmarksCatalog
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                        : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                    }`}
+                  >
+                    <Bookmark className="w-3 h-3" />
+                    <span>
+                      Segnalibri Base Ordini ({activeBaseBookmarksCount}/{BASE_ORDER_BOOKMARKS.length})
+                    </span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleStartNewPlaceholder}
                     className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-md bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
-                    <span>Nuovo Segnaposto</span>
+                    <span>Nuovo Segnaposto Particolare</span>
                   </button>
                   <button
                     type="button"
@@ -868,7 +975,7 @@ Ufficio Gestione Servizi`;
                   </button>
                   <button
                     type="button"
-                    onClick={handleRestoreDefaultPlaceholders}
+                    onClick={() => setConfirmRestoreDefaults((v) => !v)}
                     title="Ripristina segnaposto predefiniti"
                     className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded-md bg-white text-slate-500 hover:text-slate-800 border border-slate-200 cursor-pointer"
                   >
@@ -878,44 +985,255 @@ Ufficio Gestione Servizi`;
                 </div>
               </div>
 
-              {/* Filter pills */}
-              <div className="flex items-center gap-1 flex-wrap">
-                {(['Tutti', 'Periodo', 'Ente', 'Referenti', 'Contatti', 'Accesso', 'Materiale', 'Avanzamento', 'Note', 'Personalizzato'] as const).map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() => setPlaceholderFilter(g)}
-                    className={`px-2 py-0.5 text-[10px] font-semibold rounded-md transition cursor-pointer ${
-                      placeholderFilter === g
-                        ? 'bg-slate-800 text-white'
-                        : 'bg-white text-slate-600 hover:bg-slate-200 border border-slate-200'
-                    }`}
-                  >
-                    {g === 'Periodo' ? 'Periodo / Fotografia' : g}
-                  </button>
-                ))}
+              {/* Inline Restore Confirmation */}
+              {confirmRestoreDefaults && (
+                <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-950">
+                  <span>
+                    Ripristinare i <strong>{DEFAULT_PLACEHOLDERS.length} segnalibri base predefiniti</strong>? Eventuali segnaposto personalizzati aggiuntivi verranno rimossi.
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRestoreDefaults(false)}
+                      className="px-2 py-0.5 text-[10px] font-semibold bg-white border border-amber-200 rounded hover:bg-amber-100 cursor-pointer"
+                    >
+                      Annulla
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRestoreDefaultPlaceholders}
+                      className="px-2.5 py-0.5 text-[10px] font-bold bg-amber-600 hover:bg-amber-700 text-white rounded cursor-pointer"
+                    >
+                      Conferma Ripristino
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Base Order Bookmarks Add/Remove Catalog */}
+              {showBaseBookmarksCatalog && (
+                <div className="p-3 bg-white rounded-lg border border-indigo-200 shadow-xs space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                    <div>
+                      <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                        <Bookmark className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Catalogo Segnalibri Base dalla Sezione Ordini</span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        Aggiungi o elimina con un clic i segnalibri base (es. Solo Nomi Referenti, Comune di, Stati Materiale, Credenziali SPID, Importi).
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {missingBaseBookmarksCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleAddAllMissingBaseBookmarks}
+                          className="px-2.5 py-1 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md cursor-pointer flex items-center gap-1"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Aggiungi tutti ({missingBaseBookmarksCount})</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowBaseBookmarksCatalog(false)}
+                        className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                        title="Chiudi catalogo"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <Search className="w-3 h-3 text-slate-400 absolute left-2.5 top-2" />
+                      <input
+                        type="text"
+                        value={baseCatalogSearch}
+                        onChange={(e) => setBaseCatalogSearch(e.target.value)}
+                        placeholder="Cerca segnalibro (es. referenti, comune, password, 003)..."
+                        className="w-full pl-7 pr-2.5 py-1 text-[11px] border border-slate-200 rounded-md focus:outline-hidden focus:border-indigo-400"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {(['Tutti', 'Referenti', 'Ente', 'Periodo', 'Contatti', 'Accesso', 'Materiale', 'Avanzamento', 'Note'] as const).map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => setBaseCatalogGroup(g)}
+                          className={`px-2 py-0.5 text-[10px] font-semibold rounded transition cursor-pointer ${
+                            baseCatalogGroup === g
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 max-h-64 overflow-y-auto pr-1">
+                    {filteredBaseCatalog.map((basePh) => {
+                      const isActive = activeTagSet.has(basePh.tag.toLowerCase());
+                      const liveSample = selectedOrder
+                        ? resolveSinglePlaceholderPreview(basePh, selectedOrder, placeholders)
+                        : basePh.example;
+                      return (
+                        <div
+                          key={basePh.id}
+                          className={`p-2 rounded-md border flex items-center justify-between gap-2 text-[11px] ${
+                            isActive
+                              ? 'bg-emerald-50/50 border-emerald-200'
+                              : 'bg-slate-50/60 border-slate-200'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <code className="font-mono font-bold text-slate-900 bg-white px-1.5 py-0.5 rounded border border-slate-200 text-[10px]">
+                                {basePh.tag}
+                              </code>
+                              <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-slate-200/70 text-slate-700">
+                                {basePh.group}
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-medium text-slate-700 truncate mt-0.5">
+                              {basePh.label}
+                            </div>
+                            {liveSample && (
+                              <div className="text-[10px] text-slate-500 truncate font-mono">
+                                → {liveSample}
+                              </div>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleToggleBaseBookmark(basePh)}
+                            className={`px-2 py-1 text-[10px] font-bold rounded-md border shrink-0 cursor-pointer flex items-center gap-1 transition ${
+                              isActive
+                                ? 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50'
+                                : 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+                            }`}
+                          >
+                            {isActive ? (
+                              <>
+                                <Trash2 className="w-3 h-3" />
+                                <span>Elimina</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="w-3 h-3" />
+                                <span>Aggiungi</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Filter pills + search */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-1 flex-wrap">
+                  {(['Tutti', 'Periodo', 'Ente', 'Referenti', 'Contatti', 'Accesso', 'Materiale', 'Avanzamento', 'Note', 'Personalizzato'] as const).map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => setPlaceholderFilter(g)}
+                      className={`px-2 py-0.5 text-[10px] font-semibold rounded-md transition cursor-pointer ${
+                        placeholderFilter === g
+                          ? 'bg-slate-800 text-white'
+                          : 'bg-white text-slate-600 hover:bg-slate-200 border border-slate-200'
+                      }`}
+                    >
+                      {g === 'Periodo' ? 'Periodo / Fotografia' : g}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative sm:w-44">
+                  <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1.5" />
+                  <input
+                    type="text"
+                    value={placeholderSearch}
+                    onChange={(e) => setPlaceholderSearch(e.target.value)}
+                    placeholder="Filtra segnaposto..."
+                    className="w-full pl-6 pr-2 py-0.5 text-[10px] bg-white border border-slate-200 rounded-md focus:outline-hidden focus:border-blue-400"
+                  />
+                </div>
               </div>
 
-              {/* Create / Edit Placeholder Form */}
+              {/* Create / Edit Placeholder Form (supports composite Order-referencing placeholders!) */}
               {editingPhId && (
-                <div className="p-3 bg-white rounded-lg border border-blue-300 shadow-xs space-y-2.5 text-xs">
+                <div className="p-3.5 bg-white rounded-lg border border-blue-300 shadow-xs space-y-3 text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-slate-900">
-                      {editingPhId === '__NEW__' ? 'Crea Nuovo Segnaposto' : `Modifica Segnaposto ${phDraft.tag}`}
+                    <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+                      <span>
+                        {editingPhId === '__NEW__'
+                          ? 'Crea Nuovo Segnaposto Particolare'
+                          : `Modifica Segnaposto ${phDraft.tag}`}
+                      </span>
                     </span>
                     <button
                       type="button"
-                      onClick={() => setEditingPhId(null)}
-                      className="text-slate-400 hover:text-slate-700 p-0.5"
+                      onClick={() => {
+                        setEditingPhId(null);
+                        setPhFormError(null);
+                      }}
+                      className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {phFormError && (
+                    <div className="px-2.5 py-1.5 bg-rose-50 border border-rose-200 text-rose-800 rounded text-[11px] font-medium">
+                      {phFormError}
+                    </div>
+                  )}
+
+                  {/* Mode switcher */}
+                  <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setPhDraft((prev) => ({ ...prev, sourceField: 'custom' }))}
+                      className={`flex-1 px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer ${
+                        phDraft.sourceField === 'custom'
+                          ? 'bg-white text-blue-700 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Particolare / Composto (Testo + Dati Ordini)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPhDraft((prev) => ({
+                          ...prev,
+                          sourceField:
+                            prev.sourceField && prev.sourceField !== 'custom'
+                              ? prev.sourceField
+                              : 'referentiNomi',
+                        }))
+                      }
+                      className={`flex-1 px-2.5 py-1 text-[11px] font-bold rounded-md transition cursor-pointer ${
+                        phDraft.sourceField !== 'custom'
+                          ? 'bg-white text-blue-700 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Collegato a Campo Singolo Ordini
                     </button>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <div>
                       <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                        Tag (es. {'{{mio_tag}}'})
+                        Tag Segnaposto (es. {'{{saluto_referenti}}'})
                       </label>
                       <input
                         type="text"
@@ -933,7 +1251,7 @@ Ufficio Gestione Servizi`;
                         type="text"
                         value={phDraft.label}
                         onChange={(e) => setPhDraft({ ...phDraft, label: e.target.value })}
-                        placeholder="Descrizione breve..."
+                        placeholder="es. Intestazione con nomi referenti..."
                         className="w-full px-2 py-1 text-xs border border-slate-300 rounded"
                       />
                     </div>
@@ -948,70 +1266,146 @@ Ufficio Gestione Servizi`;
                         }
                         className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white"
                       >
+                        <option value="Personalizzato">Personalizzato</option>
+                        <option value="Referenti">Referenti</option>
                         <option value="Ente">Ente</option>
                         <option value="Periodo">Periodo</option>
-                        <option value="Referenti">Referenti</option>
                         <option value="Contatti">Contatti</option>
                         <option value="Accesso">Accesso</option>
                         <option value="Materiale">Materiale</option>
                         <option value="Avanzamento">Avanzamento</option>
                         <option value="Note">Note</option>
-                        <option value="Personalizzato">Personalizzato</option>
                       </select>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                        Valore Dinamico Collegato
-                      </label>
-                      <select
-                        value={phDraft.sourceField}
-                        onChange={(e) => setPhDraft({ ...phDraft, sourceField: e.target.value })}
-                        className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white"
-                      >
-                        {PLACEHOLDER_SOURCE_FIELDS.map((sf) => (
-                          <option key={sf.id} value={sf.id}>
-                            {sf.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                  {phDraft.sourceField === 'custom' ? (
+                    <div className="space-y-2">
+                      <div className="p-2 bg-indigo-50/70 border border-indigo-200 rounded-md space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold text-indigo-950">
+                            Richiama dati dalla sezione Ordini dentro questo segnaposto (clicca per inserire):
+                          </span>
+                          <select
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) insertOrderTagIntoCustomValue(e.target.value);
+                            }}
+                            className="px-2 py-0.5 text-[10px] font-semibold bg-white border border-indigo-200 rounded text-indigo-900 cursor-pointer"
+                          >
+                            <option value="">+ Scegli qualsiasi altro dato Ordini...</option>
+                            {BASE_ORDER_BOOKMARKS.map((b) => (
+                              <option key={b.id} value={b.tag}>
+                                {b.tag} — {b.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {[
+                            '{{referenti_nomi}}',
+                            '{{referente}}',
+                            '{{referenti}}',
+                            '{{referente_ruolo}}',
+                            '{{nome_comune}}',
+                            '{{comune_di}}',
+                            '{{anni_allineare}}',
+                            '{{anni_scadenze}}',
+                            '{{gestionale}}',
+                            '{{data_non_pagate}}',
+                            '{{periodo_003}}',
+                            '{{emails}}',
+                            '{{telefoni}}',
+                            '{{nome_utente}}',
+                            '{{password}}',
+                          ].map((quickTag) => (
+                            <button
+                              key={quickTag}
+                              type="button"
+                              onClick={() => insertOrderTagIntoCustomValue(quickTag)}
+                              className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded cursor-pointer"
+                            >
+                              + {quickTag}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
 
-                    {phDraft.sourceField === 'custom' ? (
                       <div>
                         <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                          Testo Fisso Inserito nell'Email
+                          Contenuto del Segnaposto (puoi combinare testo fisso, più righe e segnalibri Ordini)
                         </label>
-                        <input
-                          type="text"
+                        <textarea
+                          ref={customValueTextareaRef}
+                          rows={3}
                           value={phDraft.customValue}
                           onChange={(e) => setPhDraft({ ...phDraft, customValue: e.target.value })}
-                          placeholder="Testo sostituito automaticamente..."
-                          className="w-full px-2 py-1 text-xs border border-slate-300 rounded"
+                          placeholder="es. Alla cortese attenzione di {{referenti_nomi}} ({{comune_di}}) - Pratica {{anni_allineare}}"
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                         />
                       </div>
-                    ) : (
+
+                      {selectedOrder && phDraft.customValue.trim() && (
+                        <div className="p-2 bg-emerald-50/70 border border-emerald-200 rounded text-[11px]">
+                          <span className="font-bold text-emerald-900">
+                            Anteprima su {selectedOrder.nomeComune}:{' '}
+                          </span>
+                          <span className="text-slate-800 whitespace-pre-wrap">
+                            {resolveSinglePlaceholderPreview(
+                              {
+                                tag: phDraft.tag,
+                                sourceField: 'custom',
+                                customValue: phDraft.customValue,
+                              },
+                              selectedOrder,
+                              placeholders
+                            )}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div>
                         <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                          Esempio (tooltip)
+                          Campo della Sezione Ordini Collegato
                         </label>
-                        <input
-                          type="text"
-                          value={phDraft.example}
-                          onChange={(e) => setPhDraft({ ...phDraft, example: e.target.value })}
-                          placeholder="Esempio..."
-                          className="w-full px-2 py-1 text-xs border border-slate-300 rounded"
-                        />
+                        <select
+                          value={phDraft.sourceField}
+                          onChange={(e) => setPhDraft({ ...phDraft, sourceField: e.target.value })}
+                          className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white"
+                        >
+                          {PLACEHOLDER_SOURCE_FIELDS.filter((sf) => sf.id !== 'custom').map((sf) => (
+                            <option key={sf.id} value={sf.id}>
+                              {sf.label}
+                            </option>
+                          ))}
+                        </select>
                       </div>
-                    )}
-                  </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                          Esempio / Anteprima su {selectedOrder?.nomeComune || 'Ordine'}
+                        </label>
+                        <div className="px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded text-slate-700 font-mono truncate">
+                          {selectedOrder
+                            ? resolveSinglePlaceholderPreview(
+                                { tag: phDraft.tag, sourceField: phDraft.sourceField, customValue: '' },
+                                selectedOrder,
+                                placeholders
+                              ) || '(vuoto)'
+                            : phDraft.example || 'Valore dinamico'}
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => setEditingPhId(null)}
+                      onClick={() => {
+                        setEditingPhId(null);
+                        setPhFormError(null);
+                      }}
                       className="px-2.5 py-1 text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
                     >
                       Annulla
@@ -1029,80 +1423,91 @@ Ufficio Gestione Servizi`;
 
               {/* Tag Pills */}
               <div className="flex flex-wrap gap-1.5 pt-1">
-                {filteredPlaceholders.map((ph) => {
-                  const isSmartDateTag = [
-                    '{{data_situazione}}',
-                    '{{data_fotografia}}',
-                    '{{data_non_pagate}}',
-                    '{{data_003_da}}',
-                    '{{data_003_a}}',
-                    '{{periodo_003}}',
-                    '{{nota_arretrati_pre_2019}}',
-                  ].includes(ph.tag);
-                  const isDynamicBlockTag = [
-                    '{{richiesta_materiale_avvio}}',
-                    '{{richiesta_materiale_mancante}}',
-                  ].includes(ph.tag);
-                  return (
-                    <div
-                      key={ph.id}
-                      className={`inline-flex items-center rounded-md border shadow-2xs overflow-hidden ${
-                        isDynamicBlockTag
-                          ? 'bg-blue-50 border-blue-300 ring-1 ring-blue-400/40'
-                          : isSmartDateTag
-                          ? 'bg-amber-50 border-amber-300 ring-1 ring-amber-400/40'
-                          : 'bg-white border-slate-200'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => insertPlaceholder(ph.tag)}
-                        title={`Inserisci ${ph.tag} (${ph.label}${ph.customValue ? ` → "${ph.customValue}"` : ` - es. ${ph.example}`})`}
-                        className={`px-2 py-1 text-[11px] font-mono transition cursor-pointer flex items-center gap-1 ${
+                {filteredPlaceholders.length === 0 ? (
+                  <span className="text-[11px] text-slate-400 italic py-1">
+                    Nessun segnaposto attivo per questo filtro. Usa &ldquo;Segnalibri Base Ordini&rdquo; o &ldquo;Nuovo Segnaposto Particolare&rdquo; per aggiungerne.
+                  </span>
+                ) : (
+                  filteredPlaceholders.map((ph) => {
+                    const isSmartDateTag = [
+                      '{{data_situazione}}',
+                      '{{data_fotografia}}',
+                      '{{data_non_pagate}}',
+                      '{{data_003_da}}',
+                      '{{data_003_a}}',
+                      '{{periodo_003}}',
+                      '{{nota_arretrati_pre_2019}}',
+                    ].includes(ph.tag);
+                    const isDynamicBlockTag = [
+                      '{{richiesta_materiale_avvio}}',
+                      '{{richiesta_materiale_mancante}}',
+                    ].includes(ph.tag);
+                    const isCustomComposite = ph.sourceField === 'custom';
+                    return (
+                      <div
+                        key={ph.id}
+                        className={`inline-flex items-center rounded-md border shadow-2xs overflow-hidden ${
                           isDynamicBlockTag
-                            ? 'hover:bg-blue-100 text-blue-900 font-bold'
+                            ? 'bg-blue-50 border-blue-300 ring-1 ring-blue-400/40'
                             : isSmartDateTag
-                            ? 'hover:bg-amber-100 text-amber-900 font-bold'
-                            : 'hover:bg-blue-50 text-slate-800 hover:text-blue-700'
+                            ? 'bg-amber-50 border-amber-300 ring-1 ring-amber-400/40'
+                            : isCustomComposite
+                            ? 'bg-indigo-50/70 border-indigo-300'
+                            : 'bg-white border-slate-200'
                         }`}
                       >
-                        <span>{ph.tag}</span>
-                        {ph.sourceField === 'custom' && (
-                          <span className="text-[9px] bg-indigo-100 text-indigo-800 px-1 rounded font-sans font-semibold">
-                            Pers.
-                          </span>
-                        )}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => insertPlaceholder(ph.tag)}
+                          title={`Inserisci ${ph.tag} (${ph.label}${ph.customValue ? ` → "${ph.customValue}"` : ` - es. ${ph.example}`})`}
+                          className={`px-2 py-1 text-[11px] font-mono transition cursor-pointer flex items-center gap-1 ${
+                            isDynamicBlockTag
+                              ? 'hover:bg-blue-100 text-blue-900 font-bold'
+                              : isSmartDateTag
+                              ? 'hover:bg-amber-100 text-amber-900 font-bold'
+                              : isCustomComposite
+                              ? 'hover:bg-indigo-100 text-indigo-950 font-semibold'
+                              : 'hover:bg-blue-50 text-slate-800 hover:text-blue-700'
+                          }`}
+                        >
+                          <span>{ph.tag}</span>
+                          {isCustomComposite && (
+                            <span className="text-[9px] bg-indigo-100 text-indigo-800 px-1 rounded font-sans font-semibold">
+                              Part.
+                            </span>
+                          )}
+                        </button>
 
-                      {managePlaceholdersMode && (
-                        <div className="flex items-center border-l border-slate-200 bg-slate-50 px-0.5">
-                          <button
-                            type="button"
-                            onClick={() => handleStartEditPlaceholder(ph)}
-                            title={`Modifica ${ph.tag}`}
-                            className="p-1 text-slate-500 hover:text-blue-700 cursor-pointer"
-                          >
-                            <Edit2 className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeletePlaceholder(ph)}
-                            title={`Elimina ${ph.tag}`}
-                            className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                        {managePlaceholdersMode && (
+                          <div className="flex items-center border-l border-slate-200 bg-slate-50 px-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditPlaceholder(ph)}
+                              title={`Modifica ${ph.tag}`}
+                              className="p-1 text-slate-500 hover:text-blue-700 cursor-pointer"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePlaceholder(ph)}
+                              title={`Elimina ${ph.tag}`}
+                              className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
               </div>
 
               <div className="text-[10px] text-slate-500 pt-1 border-t border-slate-200/80 flex items-center gap-2">
                 <span className="font-semibold text-slate-700">Consiglio:</span>
                 <span>
-                  Usa <code>{'{{data_situazione}}'}</code> per inserire automaticamente la data di ricostruzione (31/03, 30/06, 30/09, 31/12). Clicca <strong>Modifica / Elimina</strong> per personalizzare o rimuovere qualsiasi segnaposto.
+                  Usa <strong>Segnalibri Base Ordini</strong> per aggiungere o rimuovere campi dalla sezione Ordini (es. <code>{'{{referenti_nomi}}'}</code>), oppure <strong>Nuovo Segnaposto Particolare</strong> per combinare testo fisso e dati degli Ordini.
                 </span>
               </div>
             </div>

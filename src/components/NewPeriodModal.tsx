@@ -237,9 +237,9 @@ export const NewPeriodModal: React.FC<NewPeriodModalProps> = ({
             </div>
             <ul className="list-disc pl-5 space-y-0.5 text-slate-700">
               <li>I dati base rimangono: Ente, Anni da allineare, Credenziali (SPID / Standard), Referenti e Contatti multipli.</li>
-              <li><strong className="text-amber-800">Materiale reimpostato su MANCANTE ("No") per tutti</strong>: Non pagate (No), 003 (No), Password (No), Export (No).</li>
+              <li><strong className="text-amber-800">Materiale reimpostato su DA RICEVERE (&quot;-&quot;) per tutti</strong>: Non pagate (-), 003 (-), Password (-), Export (-).</li>
               <li><strong className="text-slate-800">Data e ora invio mail attivazione</strong>: Azzerata (in attesa di nuovo invio per il trimestre).</li>
-              <li>Stato pratica: "In attesa materiale".</li>
+              <li><strong className="text-emerald-800">Ribaltamento non distruttivo</strong>: Gli enti già presenti nel periodo di destinazione restano intatti e i nuovi ricevono ID progressivi successivi.</li>
             </ul>
           </div>
 
@@ -272,6 +272,14 @@ export const NewPeriodModal: React.FC<NewPeriodModalProps> = ({
               {uniqueOrders.map((o) => {
                 const covers = checkCoversYear(o.anniAllineare, targetYear);
                 const isChecked = Boolean(selectedOrderIds[o.id]);
+                const cleanNameLower = cleanComuneName(o.nomeComune).toLowerCase();
+                const alreadyExistsInTarget = orders.some(
+                  (ex) =>
+                    !ex.cestinato &&
+                    ex.annoCompetenza === targetYear &&
+                    ex.trimestre === targetQuarter &&
+                    cleanComuneName(ex.nomeComune).toLowerCase() === cleanNameLower
+                );
 
                 return (
                   <label
@@ -298,7 +306,12 @@ export const NewPeriodModal: React.FC<NewPeriodModalProps> = ({
                       </div>
                     </div>
 
-                    <div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {alreadyExistsInTarget && (
+                        <span className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-blue-100 text-blue-800">
+                          Già presente (intatto)
+                        </span>
+                      )}
                       {covers ? (
                         <span className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-emerald-100 text-emerald-800">
                           Copre {targetYear}
