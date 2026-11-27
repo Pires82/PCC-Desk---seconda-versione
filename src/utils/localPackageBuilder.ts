@@ -1,4 +1,10 @@
-import { Order, EmailTemplate, AutomationRule, PlaceholderDefinition } from '../types';
+import {
+  Order,
+  EmailTemplate,
+  AutomationRule,
+  PlaceholderDefinition,
+  SecurityConfig,
+} from '../types';
 import {
   generatePythonAppCode,
   generateExeBuilderBat,
@@ -22,6 +28,7 @@ export interface LocalWindowsPackOptions {
   appUrl?: string;
   includeLocalWebApp?: boolean;
   fileName?: string;
+  securityConfig?: SecurityConfig;
 }
 
 export interface LocalWindowsPackResult {
@@ -115,6 +122,7 @@ export async function downloadLocalWindowsPack(
       autoStartWindows: true,
       testMode: Boolean(opts.testMode),
       testRecipientEmail: effectiveTestRecipient,
+      securityConfig: opts.securityConfig ?? null,
       dispatchedKeys: [],
     },
     null,

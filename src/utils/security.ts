@@ -52,6 +52,15 @@ export async function verifyAdminPassepartout(
   return hash === config.passepartoutHash;
 }
 
+export async function verifyPassepartoutCode(
+  passepartoutInput: string,
+  config: SecurityConfig
+): Promise<boolean> {
+  if (!config.passepartoutHash || !passepartoutInput.trim()) return false;
+  const hash = await sha256Hex(passepartoutInput);
+  return hash === config.passepartoutHash;
+}
+
 export function isVerifiedGoogleAdmin(email?: string | null): boolean {
   if (!email) return false;
   return email.trim().toLowerCase() === MASTER_ADMIN_EMAIL.toLowerCase();

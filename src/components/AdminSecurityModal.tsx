@@ -59,14 +59,20 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   const [confirmDisablePwd, setConfirmDisablePwd] = useState(false);
   const [confirmEmergencyLock, setConfirmEmergencyLock] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [firstSetupAccessPwd, setFirstSetupAccessPwd] = useState('');
+  const [firstSetupAccessPwdConfirm, setFirstSetupAccessPwdConfirm] = useState('');
+  const [showFirstSetupPwd, setShowFirstSetupPwd] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setAdminUnlocked(googleAdminVerified);
-      setEmailInput(MASTER_ADMIN_EMAIL);
+      setEmailInput(securityConfig.adminEmail || MASTER_ADMIN_EMAIL);
       setGatePassepartout('');
       setSetupPassepartout('');
       setSetupPassepartoutConfirm('');
+      setFirstSetupAccessPwd('');
+      setFirstSetupAccessPwdConfirm('');
+      setShowFirstSetupPwd(false);
       setNewAccessPwd('');
       setConfirmAccessPwd('');
       setNewPassepartout('');
@@ -76,7 +82,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       setConfirmEmergencyLock(false);
       setStatusMessage(null);
     }
-  }, [isOpen, googleAdminVerified, securityConfig.lockReason]);
+  }, [isOpen, googleAdminVerified, securityConfig.lockReason, securityConfig.adminEmail]);
 
   if (!isOpen) return null;
 
@@ -85,10 +91,11 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   const handleFirstTimeSetup = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMessage(null);
-    if (emailInput.trim().toLowerCase() !== MASTER_ADMIN_EMAIL.toLowerCase()) {
+    const trimmedEmail = emailInput.trim().toLowerCase();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
       setStatusMessage({
         type: 'err',
-        text: `L'email amministratore deve essere obbligatoriamente ${MASTER_ADMIN_EMAIL}.`,
+        text: `Inserisci un'email amministratore valida (predefinita: ${MASTER_ADMIN_EMAIL}).`,
       });
       return;
     }
@@ -104,21 +111,47 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       return;
     }
 
-    const hash = await sha256Hex(setupPassepartout);
+    let nextAccessEnabled = securityConfig.accessPasswordEnabled;
+    let nextAccessHash = securityConfig.accessPasswordHash;
+    if (firstSetupAccessPwd.trim().length > 0 || firstSetupAccessPwdConfirm.trim().length > 0) {
+      if (firstSetupAccessPwd.trim().length < 4) {
+        setStatusMessage({
+          type: 'err',
+          text: 'La Password del Programma deve avere almeno 4 caratteri (oppure lasciala vuota se non vuoi attivarla ora).',
+        });
+        return;
+      }
+      if (firstSetupAccessPwd.trim() !== firstSetupAccessPwdConfirm.trim()) {
+        setStatusMessage({ type: 'err', text: 'Le due Password del Programma non coincidono.' });
+        return;
+      }
+      nextAccessHash = await sha256Hex(firstSetupAccessPwd);
+      nextAccessEnabled = true;
+    }
+
+    const passepartoutHash = await sha256Hex(setupPassepartout);
     const updated: SecurityConfig = {
       ...securityConfig,
-      adminEmail: MASTER_ADMIN_EMAIL,
-      passepartoutHash: hash,
+      adminEmail: emailInput.trim() || MASTER_ADMIN_EMAIL,
+      passepartoutHash,
+      accessPasswordEnabled: nextAccessEnabled,
+      accessPasswordHash: nextAccessHash,
       updatedAt: new Date().toISOString(),
-      updatedBy: MASTER_ADMIN_EMAIL,
+      updatedBy: emailInput.trim() || MASTER_ADMIN_EMAIL,
     };
     onSaveSecurityConfig(updated);
     setAdminUnlocked(true);
+    setFirstSetupAccessPwd('');
+    setFirstSetupAccessPwdConfirm('');
     setStatusMessage({
       type: 'ok',
-      text: `Passpartout amministratore configurato e legato a ${MASTER_ADMIN_EMAIL}!`,
+      text: nextAccessEnabled
+        ? 'Passpartout e Password del Programma configurati e salvati! Ora puoi anche scaricare il pacchetto .ZIP.'
+        : 'Passpartout configurato! Ora puoi accedere al pannello completo e scaricare il pacchetto .ZIP.',
     });
   };
+
+  const effectiveAdminEmail = securityConfig.adminEmail || MASTER_ADMIN_EMAIL;
 
   const handleVerifyAdminGate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,7 +160,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
     if (!ok) {
       setStatusMessage({
         type: 'err',
-        text: `Email (${MASTER_ADMIN_EMAIL}) o Passpartout amministratore non validi.`,
+        text: `Email (${effectiveAdminEmail}) o Passpartout amministratore non validi.`,
       });
       return;
     }
@@ -152,11 +185,11 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
     const hash = await sha256Hex(newAccessPwd);
     onSaveSecurityConfig({
       ...securityConfig,
-      adminEmail: MASTER_ADMIN_EMAIL,
+      adminEmail: effectiveAdminEmail,
       accessPasswordEnabled: true,
       accessPasswordHash: hash,
       updatedAt: new Date().toISOString(),
-      updatedBy: MASTER_ADMIN_EMAIL,
+      updatedBy: effectiveAdminEmail,
     });
     setNewAccessPwd('');
     setConfirmAccessPwd('');
@@ -169,10 +202,10 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   const handleDisableAccessPassword = () => {
     onSaveSecurityConfig({
       ...securityConfig,
-      adminEmail: MASTER_ADMIN_EMAIL,
+      adminEmail: effectiveAdminEmail,
       accessPasswordEnabled: false,
       updatedAt: new Date().toISOString(),
-      updatedBy: MASTER_ADMIN_EMAIL,
+      updatedBy: effectiveAdminEmail,
     });
     setConfirmDisablePwd(false);
     setStatusMessage({ type: 'ok', text: 'Password di accesso disattivata.' });
@@ -195,10 +228,10 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
     const hash = await sha256Hex(newPassepartout);
     onSaveSecurityConfig({
       ...securityConfig,
-      adminEmail: MASTER_ADMIN_EMAIL,
+      adminEmail: effectiveAdminEmail,
       passepartoutHash: hash,
       updatedAt: new Date().toISOString(),
-      updatedBy: MASTER_ADMIN_EMAIL,
+      updatedBy: effectiveAdminEmail,
     });
     setNewPassepartout('');
     setConfirmNewPassepartout('');
@@ -247,9 +280,9 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
               <Shield className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold">Sicurezza, Password & Controllo Amministratore</h3>
+              <h3 className="text-base font-bold">Password Programma, Passpartout &amp; Sicurezza</h3>
               <p className="text-xs text-slate-300">
-                Utenza master autorizzata: <span className="font-mono text-amber-300">{MASTER_ADMIN_EMAIL}</span>
+                Utenza master: <span className="font-mono text-amber-300">{securityConfig.adminEmail || MASTER_ADMIN_EMAIL}</span>
               </p>
             </div>
           </div>
@@ -283,12 +316,10 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                   <ShieldCheck className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
                   <div>
                     <h4 className="text-sm font-bold text-slate-900">
-                      Configurazione Iniziale Amministratore ({MASTER_ADMIN_EMAIL})
+                      Configurazione Password del Programma &amp; Passpartout
                     </h4>
                     <p className="text-slate-600 mt-0.5 leading-relaxed">
-                      Imposta il <strong>Passpartout Amministratore</strong> associato a{' '}
-                      <span className="font-mono font-semibold">{MASTER_ADMIN_EMAIL}</span>. Ti consentirà di
-                      gestire la password di accesso al programma e di bloccare/sbloccare tutti i dati in qualsiasi momento.
+                      Imposta qui il <strong>Passpartout</strong> (necessario per scaricare il programma .ZIP e sbloccare tutte le funzioni) e, se desideri, la <strong>Password di Accesso al Programma</strong>.
                     </p>
                   </div>
                 </div>
@@ -304,36 +335,77 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Nuovo Passpartout Admin</label>
-                    <input
-                      type="password"
-                      value={setupPassepartout}
-                      onChange={(e) => setSetupPassepartout(e.target.value)}
-                      placeholder="Minimo 4 caratteri..."
-                      required
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                    />
+                <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                  <div className="text-xs font-bold text-slate-900 flex items-center justify-between">
+                    <span>1. Passpartout Amministratore (Obbligatorio per download .ZIP)</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowFirstSetupPwd((v) => !v)}
+                      className="text-[11px] font-semibold text-blue-600 hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      {showFirstSetupPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      <span>{showFirstSetupPwd ? 'Nascondi' : 'Mostra caratteri'}</span>
+                    </button>
                   </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Conferma Passpartout</label>
-                    <input
-                      type="password"
-                      value={setupPassepartoutConfirm}
-                      onChange={(e) => setSetupPassepartoutConfirm(e.target.value)}
-                      placeholder="Ripeti Passpartout..."
-                      required
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Nuovo Passpartout *</label>
+                      <input
+                        type={showFirstSetupPwd ? 'text' : 'password'}
+                        value={setupPassepartout}
+                        onChange={(e) => setSetupPassepartout(e.target.value)}
+                        placeholder="Minimo 4 caratteri..."
+                        required
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Conferma Passpartout *</label>
+                      <input
+                        type={showFirstSetupPwd ? 'text' : 'password'}
+                        value={setupPassepartoutConfirm}
+                        onChange={(e) => setSetupPassepartoutConfirm(e.target.value)}
+                        placeholder="Ripeti Passpartout..."
+                        required
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                  <div className="text-xs font-bold text-slate-900">
+                    2. Password di Accesso al Programma (Opzionale, richiesta all&apos;avvio)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Password Programma</label>
+                      <input
+                        type={showFirstSetupPwd ? 'text' : 'password'}
+                        value={firstSetupAccessPwd}
+                        onChange={(e) => setFirstSetupAccessPwd(e.target.value)}
+                        placeholder="Minimo 4 caratteri (opzionale)"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Conferma Password Programma</label>
+                      <input
+                        type={showFirstSetupPwd ? 'text' : 'password'}
+                        value={firstSetupAccessPwdConfirm}
+                        onChange={(e) => setFirstSetupAccessPwdConfirm(e.target.value)}
+                        placeholder="Ripeti Password..."
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
                   </div>
                 </div>
 
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition cursor-pointer"
+                  className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition cursor-pointer"
                 >
-                  Salva Passpartout e Sblocca Pannello Sicurezza
+                  Salva Password e Passpartout
                 </button>
               </form>
             ) : (
@@ -403,7 +475,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
                   <div className="text-[11px] text-slate-500 font-semibold">Amministratore Master</div>
-                  <div className="font-mono font-bold text-slate-900 mt-0.5 truncate">{MASTER_ADMIN_EMAIL}</div>
+                  <div className="font-mono font-bold text-slate-900 mt-0.5 truncate">{effectiveAdminEmail}</div>
                 </div>
                 <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
                   <div className="text-[11px] text-slate-500 font-semibold">Password di Accesso</div>
