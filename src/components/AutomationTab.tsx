@@ -24,6 +24,7 @@ import {
 } from '../services/outlookBridge';
 import { generatePythonAppCode } from '../utils/pythonScriptGenerator';
 import { triggerFileDownload } from '../utils/storage';
+import { SUGGESTED_DEFAULT_RULES } from '../data/initialData';
 import { RuleRolloverModal } from './RuleRolloverModal';
 import {
   Clock,
@@ -107,6 +108,7 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
   const [checkingBridge, setCheckingBridge] = useState(false);
   const [isMassDispatching, setIsMassDispatching] = useState<'send' | 'draft' | null>(null);
   const [dispatchingItemId, setDispatchingItemId] = useState<string | null>(null);
+  const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
   const [localAutoScheduler, setLocalAutoScheduler] = useState(true);
   const effectiveAutoScheduler = autoSchedulerEnabled ?? localAutoScheduler;
 
@@ -499,6 +501,56 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
     setTimeout(() => setLastCheckMessage(null), 6000);
   };
 
+  const handleLoadSuggestedRules = () => {
+    if (templates.length === 0) {
+      setErrorMessage(
+        'Prima di caricare le regole base, crea o carica almeno un modello nella scheda "Modelli".'
+      );
+      setTimeout(() => setErrorMessage(null), 6000);
+      return;
+    }
+    const stamp = Date.now().toString().slice(-5);
+    const tplAvvio =
+      templates.find((t) => t.categoria === 'Avvio' || t.nome.toLowerCase().includes('avvio')) ||
+      templates[0];
+    const tplSollecito =
+      templates.find(
+        (t) =>
+          t.categoria === 'Sollecito materiale (avvio)' ||
+          t.categoria === 'Sollecito materiale (mancante)' ||
+          t.nome.toLowerCase().includes('sollecito')
+      ) || templates[0];
+    const tplScadenza =
+      templates.find(
+        (t) =>
+          t.categoria === 'Scadenza' ||
+          t.nome.toLowerCase().includes('scad') ||
+          t.id !== tplAvvio.id
+      ) || tplSollecito;
+
+    const mapped = SUGGESTED_DEFAULT_RULES.map((rule, idx) => {
+      const targetTemplateId =
+        rule.templateId === 'TPL-001'
+          ? tplAvvio.id
+          : rule.templateId === 'TPL-005'
+          ? tplScadenza.id
+          : tplSollecito.id;
+      return {
+        ...rule,
+        id: `RUL-STD-${stamp}-${idx + 1}`,
+        templateId: targetTemplateId,
+        attiva: false,
+        totaleInvii: 0,
+      };
+    });
+
+    mapped.forEach((r) => onUpdateRule(r));
+    setLastCheckMessage(
+      `Caricate ${mapped.length} regole base suggerite (in pausa): verifica i modelli abbinati e attivale quando sei pronto.`
+    );
+    setTimeout(() => setLastCheckMessage(null), 6000);
+  };
+
   const handleClearQueue = () => {
     onSetQueuedEmails([]);
   };
@@ -624,7 +676,7 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
               onClick={probeOutlookBridge}
               disabled={checkingBridge}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition cursor-pointer"
-              title="Verifica se il ponte locale Windows (avvia_app_windows.bat) è attivo"
+              title="Verifica se il connettore locale Windows (PCCDesk_Outlook.exe) è attivo"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checkingBridge ? 'animate-spin' : ''}`} />
               <span>Verifica Outlook PC</span>
@@ -684,6 +736,47 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
           </span>
         </div>
 
+        {rules.length === 0 ? (
+          <div className="bg-white rounded-xl border border-dashed border-slate-300 p-8 text-center space-y-3">
+            <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
+              <Zap className="w-5 h-5" />
+            </div>
+            <div className="max-w-md mx-auto space-y-1">
+              <h4 className="text-sm font-bold text-slate-900">
+                Nessuna regola di automazione configurata
+              </h4>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Imposta qui le tue regole e pianificazioni automatiche sui modelli creati nella scheda <strong>Modelli</strong>. Puoi partire da zero oppure caricare le regole base suggerite.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onOpenNewRuleModal}
+                className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition shadow-xs cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Crea Prima Regola</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateStandardSequence}
+                className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-purple-800 bg-purple-50 border border-purple-200 hover:bg-purple-100 rounded-lg transition cursor-pointer"
+              >
+                <GitBranch className="w-3.5 h-3.5" />
+                <span>+ Sequenza Standard 3 Step</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLoadSuggestedRules}
+                className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition cursor-pointer"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Carica {SUGGESTED_DEFAULT_RULES.length} Regole Base Suggerite</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {rules.map((rule) => {
             const template = templates.find((t) => t.id === rule.templateId);
@@ -788,30 +881,53 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
                   </span>
 
                   <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => onEditRule(rule)}
-                      className="p-1 text-slate-400 hover:text-slate-700 rounded transition cursor-pointer"
-                      title="Modifica regola"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (confirm(`Eliminare la regola "${rule.nome}"?`)) {
-                          onDeleteRule(rule.id);
-                        }
-                      }}
-                      className="p-1 text-slate-400 hover:text-red-600 rounded transition cursor-pointer"
-                      title="Elimina regola"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {confirmDeleteRuleId === rule.id ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteRule(rule.id);
+                            setConfirmDeleteRuleId(null);
+                          }}
+                          className="px-2 py-0.5 text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-700 rounded cursor-pointer"
+                        >
+                          Conferma
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteRuleId(null)}
+                          className="px-2 py-0.5 text-[10px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
+                        >
+                          Annulla
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onEditRule(rule)}
+                          className="p-1 text-slate-400 hover:text-slate-700 rounded transition cursor-pointer"
+                          title="Modifica regola"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteRuleId(rule.id)}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded transition cursor-pointer"
+                          title="Elimina regola"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
             );
           })}
         </div>
+        )}
       </div>
 
       {/* Coda di Invio (Dispatch Queue) */}

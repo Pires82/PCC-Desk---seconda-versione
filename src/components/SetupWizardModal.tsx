@@ -1,9 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Trimestre,
   TRIMESTRI,
   SecurityConfig,
   WorkspaceContext,
+  EmailTemplate,
+  AutomationRule,
+  PlaceholderDefinition,
 } from '../types';
 import { sha256Hex, MASTER_ADMIN_EMAIL } from '../utils/security';
 import {
@@ -16,8 +19,10 @@ import {
 } from '../firebase';
 import {
   checkOutlookBridgeHealth,
+  pairOutlookBridge,
   OutlookBridgeHealth,
 } from '../services/outlookBridge';
+import { downloadLocalWindowsPack } from '../utils/localPackageBuilder';
 import {
   X,
   Calendar,
@@ -43,16 +48,22 @@ import {
   AlertTriangle,
   RotateCcw,
   Users,
+  Download,
+  Plug,
+  Laptop,
 } from 'lucide-react';
 
 export type InitialDataChoice = 'keep_current' | 'empty_sheet' | 'import_excel';
 
 interface SetupWizardModalProps {
   isOpen: boolean;
-  onClose: (markCompleted?: boolean) => void;
+  onClose: (markCompleted?: boolean, confirmedOutlookEmail?: string) => void;
   currentYear: number;
   currentQuarter: Trimestre;
   ordersCount: number;
+  templates?: EmailTemplate[];
+  rules?: AutomationRule[];
+  placeholders?: PlaceholderDefinition[];
   cloudUserEmail: string | null;
   cloudStatus: 'local' | 'connecting' | 'synced' | 'error';
   workspaceContext?: WorkspaceContext | null;
@@ -77,11 +88,13 @@ interface SetupWizardModalProps {
 }
 
 const STEPS = [
-  { id: 1, title: 'Periodo & Dati', icon: Calendar },
-  { id: 2, title: 'Firebase & Cloud', icon: Flame },
-  { id: 3, title: 'Posta Outlook', icon: Mail },
-  { id: 4, title: 'Sicurezza & Fine', icon: Shield },
+  { id: 1, title: 'Utenza Email *', icon: Mail },
+  { id: 2, title: 'Firebase Cloud', icon: Flame },
+  { id: 3, title: 'Drive & Excel', icon: FolderSync },
+  { id: 4, title: 'Periodo & Fine', icon: Shield },
 ] as const;
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   isOpen,
@@ -89,6 +102,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   currentYear,
   currentQuarter,
   ordersCount,
+  templates = [],
+  rules = [],
+  placeholders = [],
   cloudUserEmail,
   cloudStatus,
   workspaceContext,
@@ -106,12 +122,23 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
 }) => {
   const [step, setStep] = useState<number>(1);
 
-  // Step 1: Year, Quarter, Initial Data
-  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
-  const [selectedQuarter, setSelectedQuarter] = useState<Trimestre>(currentQuarter);
-  const [dataChoice, setDataChoice] = useState<InitialDataChoice>('keep_current');
+  // Step 1 (Mandatory): Sender Email, Local Windows Pack & Connect-Once Outlook Connector
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const [emailInput, setEmailInput] = useState<string>(outlookSenderEmail);
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [bridgeCheck, setBridgeCheck] = useState<{
+    status: 'idle' | 'checking' | 'connected' | 'offline';
+    health: OutlookBridgeHealth | null;
+  }>({ status: 'idle', health: null });
+  const [isPairingOutlook, setIsPairingOutlook] = useState(false);
+  const [pairNotice, setPairNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [isDownloadingLocalPack, setIsDownloadingLocalPack] = useState(false);
+  const [localDownloadNotice, setLocalDownloadNotice] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
-  // Step 2: Firebase connection test, dual-account sharing & optional custom project override
+  // Step 2 (Optional): Firebase connection test, dual-account sharing & optional custom project override
   const [fbCheckState, setFbCheckState] = useState<'idle' | 'checking' | 'ok' | 'offline'>('idle');
   const [workEmailInput, setWorkEmailInput] = useState<string>(sharedWorkEmail);
   const [isSavingShare, setIsSavingShare] = useState(false);
@@ -132,14 +159,10 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     null
   );
 
-  // Step 3: Outlook Sender Email & Bridge Status
-  const [emailInput, setEmailInput] = useState<string>(outlookSenderEmail);
-  const [bridgeCheck, setBridgeCheck] = useState<{
-    status: 'idle' | 'checking' | 'connected' | 'offline';
-    health: OutlookBridgeHealth | null;
-  }>({ status: 'idle', health: null });
-
-  // Step 4: Quick Access Password Setup
+  // Step 4: Period, Data & Access Password
+  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
+  const [selectedQuarter, setSelectedQuarter] = useState<Trimestre>(currentQuarter);
+  const [dataChoice, setDataChoice] = useState<InitialDataChoice>('empty_sheet');
   const [enableAccessPwd, setEnableAccessPwd] = useState<boolean>(
     securityConfig.accessPasswordEnabled
   );
@@ -149,6 +172,26 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [pwdError, setPwdError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  const trimmedEmail = emailInput.trim();
+  const isEmailValid = EMAIL_REGEX.test(trimmedEmail);
+
+  const handleCheckOutlookBridge = useCallback(async () => {
+    setBridgeCheck((prev) => ({ ...prev, status: 'checking' }));
+    setPairNotice(null);
+    const health = await checkOutlookBridgeHealth();
+    if (health?.ok) {
+      setBridgeCheck({ status: 'connected', health });
+      setEmailInput((prev) => {
+        if (prev.trim()) return prev;
+        if (health.selectedSender?.trim()) return health.selectedSender.trim();
+        if (health.accounts.length > 0) return health.accounts[0];
+        return prev;
+      });
+    } else {
+      setBridgeCheck({ status: 'offline', health: null });
+    }
+  }, []);
+
   useEffect(() => {
     if (isOpen) {
       setStep(1);
@@ -156,7 +199,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       setSelectedQuarter(currentQuarter);
       setDataChoice(ordersCount === 0 ? 'empty_sheet' : 'keep_current');
       setEmailInput(outlookSenderEmail);
-      setBridgeCheck({ status: 'idle', health: null });
+      setEmailError(null);
+      setPairNotice(null);
+      setLocalDownloadNotice(null);
       setWorkEmailInput(sharedWorkEmail);
       setShareNotice(null);
       setEnableAccessPwd(securityConfig.accessPasswordEnabled);
@@ -179,14 +224,18 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           firestoreDatabaseId: '',
         });
       }
+
+      void handleCheckOutlookBridge();
     }
   }, [
     isOpen,
     currentYear,
     currentQuarter,
+    ordersCount,
     outlookSenderEmail,
     sharedWorkEmail,
     securityConfig.accessPasswordEnabled,
+    handleCheckOutlookBridge,
   ]);
 
   if (!isOpen) return null;
@@ -197,23 +246,107 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
 
   const selectedQuarterInfo = TRIMESTRI.find((t) => t.id === selectedQuarter);
 
+  const handlePairOutlookFromWizard = async () => {
+    if (!isEmailValid) {
+      setEmailError('Inserisci prima un indirizzo email valido da collegare a Outlook.');
+      return;
+    }
+    setEmailError(null);
+    setPairNotice(null);
+    setIsPairingOutlook(true);
+    try {
+      const res = await pairOutlookBridge({
+        senderEmail: trimmedEmail,
+        webAppUrl: typeof window !== 'undefined' ? window.location.origin : undefined,
+      });
+      setPairNotice({
+        type: 'ok',
+        text: `Outlook collegato permanentemente all'utenza "${res.senderEmail || trimmedEmail}".`,
+      });
+      await handleCheckOutlookBridge();
+    } catch (err) {
+      setPairNotice({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Impossibile collegare il connettore Outlook su 127.0.0.1:5678.',
+      });
+    } finally {
+      setIsPairingOutlook(false);
+    }
+  };
+
+  const handleDownloadConnectorZip = async () => {
+    setEmailError(null);
+    setLocalDownloadNotice(null);
+    setIsDownloadingLocalPack(true);
+    try {
+      const optionalEmail = isEmailValid ? trimmedEmail : '';
+      const appUrl =
+        typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+      const result = await downloadLocalWindowsPack({
+        orders: [],
+        templates,
+        rules,
+        placeholders,
+        outlookSenderEmail: optionalEmail,
+        currentYear: selectedYear,
+        currentQuarter: selectedQuarter,
+        testMode: false,
+        testRecipientEmail: optionalEmail,
+        appUrl,
+        includeLocalWebApp: true,
+      });
+      setLocalDownloadNotice({
+        type: 'ok',
+        text: result.webappIncluded
+          ? `Pacchetto "${result.fileName}" scaricato (${result.webappFilesCount} file app locale + Connettore Outlook). Estrai lo ZIP su Windows, avvia "avvia_app_windows.bat" (o "crea_eseguibile_exe.bat") e imposta tutto direttamente in locale!`
+          : `Pacchetto "${result.fileName}" scaricato. Estrai lo ZIP su Windows e avvia "avvia_app_windows.bat" o "crea_eseguibile_exe.bat".`,
+      });
+    } catch (err) {
+      setLocalDownloadNotice({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Impossibile generare il pacchetto locale Windows.',
+      });
+    } finally {
+      setIsDownloadingLocalPack(false);
+    }
+  };
+
+  const handleWorkLocallyNow = () => {
+    if (!isEmailValid) {
+      setEmailError("Inserisci un indirizzo email valido per l'invio delle mail prima di procedere.");
+      emailInputRef.current?.focus();
+      return;
+    }
+    onCompleteSetup({
+      year: selectedYear,
+      quarter: selectedQuarter,
+      dataChoice: ordersCount === 0 ? 'empty_sheet' : 'keep_current',
+      outlookEmail: trimmedEmail,
+      workGoogleEmail: workEmailInput.trim().toLowerCase(),
+      postAction: 'none',
+    });
+  };
+
+  const handleGoToStep = (targetStep: number) => {
+    if (targetStep > 1 && !isEmailValid) {
+      setEmailError("Inserisci un indirizzo email valido per l'invio delle mail prima di procedere.");
+      setStep(1);
+      return;
+    }
+    setEmailError(null);
+    setStep(targetStep);
+  };
+
   const handleTestFirebaseConnection = async () => {
     setFbCheckState('checking');
     const ok = await testConnection();
     setFbCheckState(ok ? 'ok' : 'offline');
-  };
-
-  const handleCheckOutlookBridge = async () => {
-    setBridgeCheck((prev) => ({ ...prev, status: 'checking' }));
-    const health = await checkOutlookBridgeHealth();
-    if (health?.ok) {
-      setBridgeCheck({ status: 'connected', health });
-      if (!emailInput.trim() && health.accounts.length > 0) {
-        setEmailInput(health.accounts[0]);
-      }
-    } else {
-      setBridgeCheck({ status: 'offline', health: null });
-    }
   };
 
   const handleParseFirebaseJson = (raw: string) => {
@@ -222,7 +355,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     const trimmed = raw.trim();
     if (!trimmed) return;
     try {
-      // Also accept JS object snippet pasted from Firebase console by normalizing unquoted keys if needed
       let jsonCandidate = trimmed;
       if (!trimmed.startsWith('{')) {
         const firstBrace = trimmed.indexOf('{');
@@ -231,7 +363,10 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           jsonCandidate = trimmed.slice(firstBrace, lastBrace + 1);
         }
       }
-      jsonCandidate = jsonCandidate.replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":').replace(/'/g, '"').replace(/,\s*}/g, '}');
+      jsonCandidate = jsonCandidate
+        .replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":')
+        .replace(/'/g, '"')
+        .replace(/,\s*}/g, '}');
       const parsed = JSON.parse(jsonCandidate) as Partial<FirebaseRuntimeConfig>;
       setCustomFbForm((prev) => ({
         projectId: parsed.projectId || prev.projectId,
@@ -330,6 +465,11 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   };
 
   const handleFinish = async (postAction: 'none' | 'import_excel' | 'new_order') => {
+    if (!isEmailValid) {
+      setStep(1);
+      setEmailError("Inserisci un indirizzo email valido per l'invio delle mail prima di completare.");
+      return;
+    }
     setPwdError(null);
 
     if (enableAccessPwd && !securityConfig.accessPasswordHash) {
@@ -374,11 +514,18 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
         );
       }
 
+      if (bridgeCheck.status === 'connected') {
+        await pairOutlookBridge({
+          senderEmail: trimmedEmail,
+          webAppUrl: typeof window !== 'undefined' ? window.location.origin : undefined,
+        }).catch(() => {});
+      }
+
       onCompleteSetup({
         year: selectedYear,
         quarter: selectedQuarter,
         dataChoice,
-        outlookEmail: emailInput.trim(),
+        outlookEmail: trimmedEmail,
         workGoogleEmail: workEmailInput.trim().toLowerCase(),
         postAction,
       });
@@ -398,21 +545,23 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-bold tracking-tight">
-                Configurazione Guidata PCC Desk
+                Configurazione Guidata Generale — PCC Desk
               </h2>
               <p className="text-xs text-blue-200/90">
-                Imposta periodo di lavoro, Firebase Cloud, posta Outlook e sicurezza in 4 rapidi passaggi.
+                Inserisci l&apos;utenza email obbligatoria per l&apos;invio e, se desideri, collega Firebase, Drive e sicurezza.
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onClose(true)}
-            title="Salta configurazione guidata"
-            className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          {isEmailValid && (
+            <button
+              type="button"
+              onClick={() => onClose(true, trimmedEmail)}
+              title="Chiudi configurazione guidata"
+              className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
         </div>
 
         {/* Stepper Bar */}
@@ -421,18 +570,22 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             {STEPS.map((s) => {
               const Icon = s.icon;
               const isActive = step === s.id;
-              const isDone = step > s.id;
+              const isDone = step > s.id || (s.id === 1 && isEmailValid);
+              const isLocked = s.id > 1 && !isEmailValid;
               return (
                 <button
                   key={s.id}
                   type="button"
-                  onClick={() => setStep(s.id)}
-                  className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left transition cursor-pointer ${
-                    isActive
-                      ? 'bg-white border-blue-500 shadow-2xs ring-2 ring-blue-500/15'
+                  disabled={isLocked}
+                  onClick={() => handleGoToStep(s.id)}
+                  className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left transition ${
+                    isLocked
+                      ? 'bg-slate-100 border-slate-200 opacity-50 cursor-not-allowed'
+                      : isActive
+                      ? 'bg-white border-blue-500 shadow-2xs ring-2 ring-blue-500/15 cursor-pointer'
                       : isDone
-                      ? 'bg-emerald-50/70 border-emerald-200 hover:border-emerald-300'
-                      : 'bg-white/60 border-slate-200 hover:border-slate-300 opacity-75'
+                      ? 'bg-emerald-50/70 border-emerald-200 hover:border-emerald-300 cursor-pointer'
+                      : 'bg-white/60 border-slate-200 hover:border-slate-300 opacity-80 cursor-pointer'
                   }`}
                 >
                   <div
@@ -444,7 +597,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                         : 'bg-slate-200 text-slate-600'
                     }`}
                   >
-                    {isDone ? <Check className="w-3.5 h-3.5" /> : <Icon className="w-3.5 h-3.5" />}
+                    {isDone && !isActive ? <Check className="w-3.5 h-3.5" /> : <Icon className="w-3.5 h-3.5" />}
                   </div>
                   <div className="min-w-0">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -466,174 +619,273 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
-          {/* STEP 1: Periodo & Dati */}
+          {/* STEP 1: Download Local Pack Immediately OR Configure Email & Outlook Connector */}
           {step === 1 && (
-            <div className="space-y-5">
+            <div className="space-y-4">
+              {typeof window !== 'undefined' && window.location?.port === '5678' ? (
+                <div className="px-3.5 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <Laptop className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>App in esecuzione in locale ({window.location.origin})</span>
+                  </div>
+                  {window.location.hostname === '127.0.0.1' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.location.href = window.location.href.replace('127.0.0.1', 'localhost');
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+                    >
+                      Passa a http://localhost:5678 (per Drive/Firebase)
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="p-4 rounded-xl border-2 border-indigo-300 bg-indigo-50/70 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                        <Laptop className="w-4 h-4 text-indigo-600 shrink-0" />
+                        <span>Vuoi impostare tutto in locale? Scarica subito lo ZIP (.ZIP)</span>
+                      </div>
+                      <p className="text-[11px] text-indigo-900/85 mt-0.5 leading-relaxed">
+                        Non devi inserire nulla qui: scarica il pacchetto completo con PCC Desk locale (<code className="font-mono bg-white px-1 rounded">localhost:5678</code>) + Connettore Outlook e configura tutto direttamente sul tuo PC.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDownloadConnectorZip}
+                      disabled={isDownloadingLocalPack}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition shadow-xs cursor-pointer disabled:opacity-60 shrink-0"
+                    >
+                      {isDownloadingLocalPack ? (
+                        <>
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          <span>Preparazione ZIP locale...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Scarica Pacchetto Locale (.ZIP)</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="text-[11px] text-indigo-900/85 bg-white/85 border border-indigo-100 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Su Windows: <strong>Estrai tutto</strong> → doppio clic su{' '}
+                      <code className="font-mono text-indigo-700 font-semibold">avvia_app_windows.bat</code> (oppure{' '}
+                      <code className="font-mono text-indigo-700 font-semibold">crea_eseguibile_exe.bat</code>).
+                    </span>
+                    {onOpenPythonTab && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPythonTab(trimmedEmail)}
+                        className="text-[11px] font-bold text-indigo-700 hover:underline cursor-pointer"
+                      >
+                        Apri scheda .EXE →
+                      </button>
+                    )}
+                  </div>
+
+                  {localDownloadNotice && (
+                    <div
+                      className={`p-2.5 rounded-lg text-[11px] font-semibold border ${
+                        localDownloadNotice.type === 'ok'
+                          ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                          : 'bg-rose-50 text-rose-800 border-rose-200'
+                      }`}
+                    >
+                      {localDownloadNotice.text}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-blue-600" />
-                  1. Scegli Anno Esercizio e Trimestre Attivo
+                  <Mail className="w-4 h-4 text-blue-600" />
+                  <span>1. Utenza Email Obbligatoria per Invio Mail (Outlook)</span>
+                  <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold uppercase">
+                    Obbligatorio per continuare qui
+                  </span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Tutte le date dinamiche (Non Pagate, Flusso 003 e scadenze) si aggiorneranno in base a questa scelta.
+                  Se invece stai usando l&apos;app già in locale o vuoi configurarla qui, indica l&apos;indirizzo email per l&apos;invio delle comunicazioni.
                 </p>
+              </div>
 
-                <div className="mt-3 space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block mb-1.5">
-                      Anno di Competenza
-                    </label>
-                    <div className="flex flex-wrap gap-2">
-                      {availableYears.map((yr) => (
-                        <button
-                          key={yr}
-                          type="button"
-                          onClick={() => setSelectedYear(yr)}
-                          className={`px-4 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
-                            selectedYear === yr
-                              ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                              : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400'
-                          }`}
-                        >
-                          {yr}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block mb-1.5">
-                      Trimestre Attivo (Data Fotografia)
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {TRIMESTRI.map((tr) => (
-                        <button
-                          key={tr.id}
-                          type="button"
-                          onClick={() => setSelectedQuarter(tr.id)}
-                          className={`px-3 py-2.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between ${
-                            selectedQuarter === tr.id
-                              ? 'bg-blue-50 border-blue-500 text-blue-950 ring-2 ring-blue-500/20'
-                              : 'bg-white border-slate-200 text-slate-700 hover:border-blue-300'
-                          }`}
-                        >
-                          <div>
-                            <div className="text-xs font-bold">{tr.nome}</div>
-                            <div className="text-[11px] text-slate-500">
-                              Situazione al {tr.dataFotografia}/{selectedYear}
-                            </div>
-                          </div>
-                          {selectedQuarter === tr.id && (
-                            <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+              <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-200 space-y-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-800 block mb-1">
+                    Utenza Email Invio Mail *
+                  </label>
+                  <input
+                    ref={emailInputRef}
+                    type="email"
+                    required
+                    value={emailInput}
+                    onChange={(e) => {
+                      setEmailInput(e.target.value);
+                      if (emailError) setEmailError(null);
+                    }}
+                    placeholder="es. tuo.nome@ente.it oppure ufficio@azienda.it"
+                    className={`w-full px-3 py-2.5 text-xs font-mono border rounded-lg bg-white focus:outline-hidden focus:ring-2 ${
+                      emailError
+                        ? 'border-rose-400 focus:ring-rose-500/20 focus:border-rose-500'
+                        : isEmailValid
+                        ? 'border-emerald-400 focus:ring-emerald-500/20 focus:border-emerald-500'
+                        : 'border-slate-300 focus:ring-blue-500/20 focus:border-blue-500'
+                    }`}
+                  />
+                  {emailError ? (
+                    <p className="text-[11px] font-semibold text-rose-700 mt-1.5 flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{emailError}</span>
+                    </p>
+                  ) : !isEmailValid ? (
+                    <p className="text-[11px] text-slate-500 mt-1.5">
+                      Obbligatorio solo se vuoi usare il gestionale in questa finestra; per scaricare lo ZIP qui sopra puoi lasciarlo vuoto.
+                    </p>
+                  ) : (
+                    <p className="text-[11px] font-semibold text-emerald-700 mt-1.5 flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Utenza email valida configurata per l&apos;invio delle mail.</span>
+                    </p>
+                  )}
                 </div>
               </div>
 
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Database className="w-4 h-4 text-indigo-600" />
-                  Dati Iniziali degli Enti ({ordersCount} attualmente presenti)
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Scegli se mantenere i dati presenti o partire da un foglio pulito / file Excel.
-                </p>
-
-                <div className="mt-3 grid grid-cols-1 gap-2.5">
-                  <label
-                    className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition ${
-                      dataChoice === 'keep_current'
-                        ? 'bg-blue-50/70 border-blue-500 ring-1 ring-blue-500/30'
-                        : 'bg-white border-slate-200 hover:border-slate-300'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="dataChoice"
-                      checked={dataChoice === 'keep_current'}
-                      onChange={() => setDataChoice('keep_current')}
-                      className="mt-1 accent-blue-600"
-                    />
-                    <div className="text-xs">
-                      <div className="font-bold text-slate-900">
-                        Mantieni gli ordini attuali ({ordersCount} enti)
-                      </div>
-                      <div className="text-slate-500 mt-0.5">
-                        Consigliato per esplorare subito l'app con gli esempi già pronti o mantenere i tuoi dati salvati.
-                      </div>
+              {/* Connect-Once Windows Outlook Connector Live Status Card */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Plug className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>Stato Connettore Outlook su questo PC (127.0.0.1:5678)</span>
                     </div>
-                  </label>
-
-                  <label
-                    className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition ${
-                      dataChoice === 'import_excel'
-                        ? 'bg-teal-50/70 border-teal-500 ring-1 ring-teal-500/30'
-                        : 'bg-white border-slate-200 hover:border-slate-300'
-                    }`}
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Lo colleghi ad Outlook solo la prima volta: poi rimane attivo nella barra di Windows vicino all&apos;orologio.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCheckOutlookBridge}
+                    disabled={bridgeCheck.status === 'checking'}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition cursor-pointer disabled:opacity-60"
                   >
-                    <input
-                      type="radio"
-                      name="dataChoice"
-                      checked={dataChoice === 'import_excel'}
-                      onChange={() => setDataChoice('import_excel')}
-                      className="mt-1 accent-teal-600"
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 text-blue-600 ${
+                        bridgeCheck.status === 'checking' ? 'animate-spin' : ''
+                      }`}
                     />
-                    <div className="text-xs">
-                      <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                        <FileSpreadsheet className="w-3.5 h-3.5 text-teal-600" />
-                        Svuota gli esempi e importa il mio file Excel (.xlsx / .csv)
-                      </div>
-                      <div className="text-slate-500 mt-0.5">
-                        Rimuove i dati di esempio e apre subito la procedura di importazione guidata Excel al termine.
-                      </div>
-                    </div>
-                  </label>
-
-                  <label
-                    className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition ${
-                      dataChoice === 'empty_sheet'
-                        ? 'bg-slate-100 border-slate-500 ring-1 ring-slate-500/30'
-                        : 'bg-white border-slate-200 hover:border-slate-300'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="dataChoice"
-                      checked={dataChoice === 'empty_sheet'}
-                      onChange={() => setDataChoice('empty_sheet')}
-                      className="mt-1 accent-slate-700"
-                    />
-                    <div className="text-xs">
-                      <div className="font-bold text-slate-900">
-                        Database vuoto (0 enti — gli ordini li inserisco io)
-                      </div>
-                      <div className="text-slate-500 mt-0.5">
-                        Svuota definitivamente eventuali ordini esistenti mantenendo intatti modelli email, segnaposto e regole.
-                      </div>
-                    </div>
-                  </label>
+                    <span>Rileva Outlook PC</span>
+                  </button>
                 </div>
+
+                {bridgeCheck.status === 'connected' && bridgeCheck.health && (
+                  <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          Connettore PC attivo (
+                          {bridgeCheck.health.outlookAvailable
+                            ? 'Outlook Desktop pronto'
+                            : 'Outlook Desktop non rilevato'}
+                          )
+                        </span>
+                      </div>
+                      {bridgeCheck.health.paired && (
+                        <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                          Già collegato ({bridgeCheck.health.selectedSender || trimmedEmail})
+                        </span>
+                      )}
+                    </div>
+
+                    {bridgeCheck.health.accounts.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-emerald-800 font-semibold">
+                          Account rilevati in Outlook:
+                        </span>
+                        {bridgeCheck.health.accounts.map((acc) => (
+                          <button
+                            key={acc}
+                            type="button"
+                            onClick={() => {
+                              setEmailInput(acc);
+                              setEmailError(null);
+                            }}
+                            className={`px-2 py-1 rounded-md text-[11px] font-mono border cursor-pointer transition ${
+                              trimmedEmail.toLowerCase() === acc.toLowerCase()
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {acc}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={!isEmailValid || isPairingOutlook}
+                        onClick={handlePairOutlookFromWizard}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition cursor-pointer disabled:opacity-50"
+                      >
+                        <Plug className="w-3.5 h-3.5" />
+                        <span>
+                          {isPairingOutlook ? 'Collegamento...' : 'Collega su Outlook PC ora'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {pairNotice && (
+                  <div
+                    className={`p-2.5 rounded-lg text-[11px] font-semibold border ${
+                      pairNotice.type === 'ok'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-rose-50 text-rose-800 border-rose-200'
+                    }`}
+                  >
+                    {pairNotice.text}
+                  </div>
+                )}
+
+                {bridgeCheck.status === 'offline' && (
+                  <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                    Connettore locale non ancora avviato su questo PC: scarica lo ZIP qui sopra per eseguirlo sul tuo computer.
+                  </p>
+                )}
+              </div>
+
+              <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-[11px] text-amber-950">
+                <strong>Nota:</strong> modelli email e regole di automazione partono vuoti — potrai crearli o personalizzarli con calma subito dopo nelle schede principali <strong>Modelli</strong> e <strong>Automazione</strong>.
               </div>
             </div>
           )}
 
-          {/* STEP 2: Firebase & Cloud Sync + Drive */}
+          {/* STEP 2: Firebase Cloud (Optional) */}
           {step === 2 && (
             <div className="space-y-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                   <Flame className="w-4 h-4 text-amber-600" />
-                  2. Configurazione Firebase & Sincronizzazione Casa / Ufficio
+                  <span>2. Firebase Cloud &amp; Sincronizzazione Casa / Ufficio</span>
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold uppercase">
+                    Facoltativo
+                  </span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Firebase Firestore & Authentication gestiscono il salvataggio in tempo reale di ordini, modelli, regole e log tra tutti i tuoi dispositivi.
+                  Se vuoi sincronizzare automaticamente ordini, modelli, regole e log tra più PC, accedi con il tuo account Google Firebase. Altrimenti puoi lavorare subito in locale.
                 </p>
               </div>
 
-              {/* Firebase Project Status & Auth Card */}
               <div className="p-4 rounded-xl border border-amber-200/90 bg-amber-50/40 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -710,7 +962,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   </div>
                 )}
 
-                {/* Google Sign-In for Firebase Workspace */}
+                {/* Google Sign-In */}
                 <div className="pt-2 border-t border-amber-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="text-xs">
                     <div className="font-bold text-slate-900 flex items-center gap-1.5">
@@ -745,7 +997,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   )}
                 </div>
 
-                {/* Dual-Account Workspace Sharing (Personal + Work on SAME data) */}
+                {/* Dual-Account Sharing */}
                 {!workspaceContext?.isCollaborator && (
                   <div className="pt-3 border-t border-amber-200/70 space-y-2">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
@@ -753,7 +1005,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                       <span>Secondo Account Google (Lavoro) sugli stessi identici dati</span>
                     </div>
                     <p className="text-[11px] text-slate-600 leading-relaxed">
-                      Inserisci la tua <strong>email Google di lavoro</strong> usata in ufficio: entrambi gli account (personale <code className="font-mono bg-white px-1 rounded">{MASTER_ADMIN_EMAIL}</code> da casa e lavoro dall’ufficio) leggeranno e scriveranno sullo <strong>stesso identico archivio Firebase</strong>.
+                      Inserisci la tua <strong>email Google di lavoro</strong> usata in ufficio: entrambi gli account leggeranno e scriveranno sullo <strong>stesso identico archivio Firebase</strong>.
                     </p>
                     <div className="flex flex-col sm:flex-row gap-2">
                       <input
@@ -804,7 +1056,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   {showCustomFirebase && (
                     <div className="mt-3 p-3.5 bg-white rounded-xl border border-slate-200 space-y-3">
                       <p className="text-[11px] text-slate-500">
-                        Se vuoi collegare un tuo progetto Firebase esterno, incolla qui l’oggetto <code className="font-mono bg-slate-100 px-1 rounded">firebaseConfig</code> dalla Console Firebase oppure compila i campi manualmente.
+                        Incolla qui l&apos;oggetto <code className="font-mono bg-slate-100 px-1 rounded">firebaseConfig</code> dalla Console Firebase oppure compila i campi manualmente.
                       </p>
                       <textarea
                         rows={3}
@@ -926,22 +1178,43 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   )}
                 </div>
               </div>
+            </div>
+          )}
 
-              {/* Google Drive / OneDrive Card */}
-              <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-3">
+          {/* STEP 3: Google Drive / OneDrive / Local Folder Sync (Optional) */}
+          {step === 3 && (
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <FolderSync className="w-4 h-4 text-sky-600" />
+                  <span>3. Salvataggio Automatico Excel su Google Drive / PC</span>
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold uppercase">
+                    Facoltativo
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Collega uno o più account Google Drive oppure una cartella locale sincronizzata (OneDrive, Dropbox, rete aziendale) per mantenere aggiornato automaticamente il foglio Excel colorato.
+                </p>
+              </div>
+
+              <div className="p-5 rounded-xl border border-sky-200 bg-sky-50/40 space-y-4">
                 <div className="flex items-start justify-between gap-3">
-                  <div>
+                  <div className="space-y-1">
                     <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
-                      <FolderSync className="w-4 h-4 text-sky-600" />
-                      <span>Salvataggio automatico Excel (.xlsx) su Google Drive (2 account) / PC</span>
-                      {driveTargetsCount > 0 && (
-                        <span className="px-2 py-0.5 rounded-md bg-sky-100 text-sky-800 text-[10px] font-bold">
-                          {driveTargetsCount} attiv{driveTargetsCount === 1 ? 'o' : 'i'}
+                      <FileSpreadsheet className="w-4 h-4 text-sky-600" />
+                      <span>Destinazioni Google Drive &amp; Cartelle PC</span>
+                      {driveTargetsCount > 0 ? (
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                          {driveTargetsCount} destinazion{driveTargetsCount === 1 ? 'e' : 'i'} attiv{driveTargetsCount === 1 ? 'a' : 'e'}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-md bg-slate-200 text-slate-700 text-[10px] font-semibold">
+                          Nessuna configurata
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-slate-600 mt-1">
-                      Facoltativo: puoi collegare sia il Drive personale sia il Drive di lavoro (o una cartella OneDrive/Dropbox) per aggiornare automaticamente il foglio Excel colorato.
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Puoi collegare sia il Drive personale che quello di lavoro, scegliendo la cartella esatta di destinazione e la sincronizzazione automatica ad ogni modifica ordine.
                     </p>
                   </div>
                 </div>
@@ -949,150 +1222,172 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDriveSync}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg transition cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition shadow-xs cursor-pointer"
                 >
-                  <FolderSync className="w-3.5 h-3.5 text-sky-600" />
-                  <span>Configura destinazioni Drive / OneDrive</span>
+                  <FolderSync className="w-4 h-4" />
+                  <span>Apri Configurazione Google Drive / PC</span>
                 </button>
               </div>
+
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600">
+                Se al momento non ti serve la sincronizzazione Drive, premi semplicemente <strong>Avanti</strong>: potrai attivarla in qualsiasi momento dal pulsante <strong>Drive / Sync Excel</strong> nella barra superiore.
+              </div>
             </div>
           )}
 
-          {/* STEP 3: Outlook & Email */}
-          {step === 3 && (
-            <div className="space-y-4">
+          {/* STEP 4: Period, Clean Database Choice, Security & Summary */}
+          {step === 4 && (
+            <div className="space-y-5">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Mail className="w-4 h-4 text-blue-600" />
-                  3. Posta di Lavoro & Mittente Outlook (Solo invio email)
+                  <Calendar className="w-4 h-4 text-blue-600" />
+                  <span>4. Periodo di Lavoro, Archivio Iniziale &amp; Sicurezza</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  L'invio delle email tramite Outlook usa <strong>esclusivamente</strong> il tuo indirizzo di lavoro, separato dall'account personale ({MASTER_ADMIN_EMAIL}) usato per Firebase.
+                  Imposta anno/trimestre di partenza, scegli come iniziare con gli ordini e (se vuoi) imposta una password locale di accesso.
                 </p>
               </div>
 
+              {/* Year & Quarter */}
               <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
                 <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">
-                    Email di Lavoro Mittente Outlook
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block mb-1.5">
+                    Anno di Competenza
                   </label>
-                  <input
-                    type="email"
-                    value={emailInput}
-                    onChange={(e) => setEmailInput(e.target.value)}
-                    placeholder="es. nome.cognome@azienda.it"
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium"
-                  />
-                  <p className="text-[11px] text-slate-500 mt-1.5">
-                    Outlook e l'App Python useranno solo questa casella di lavoro per spedire le email ai Comuni.
-                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {availableYears.map((yr) => (
+                      <button
+                        key={yr}
+                        type="button"
+                        onClick={() => setSelectedYear(yr)}
+                        className={`px-4 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                          selectedYear === yr
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                            : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400'
+                        }`}
+                      >
+                        {yr}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block mb-1.5">
+                    Trimestre Attivo (Data Fotografia)
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {TRIMESTRI.map((tr) => (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        onClick={() => setSelectedQuarter(tr.id)}
+                        className={`px-3 py-2 rounded-xl border text-left transition cursor-pointer flex items-center justify-between ${
+                          selectedQuarter === tr.id
+                            ? 'bg-blue-50 border-blue-500 text-blue-950 ring-2 ring-blue-500/20'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-blue-300'
+                        }`}
+                      >
+                        <div>
+                          <div className="text-xs font-bold">{tr.nome}</div>
+                          <div className="text-[11px] text-slate-500">
+                            Situazione al {tr.dataFotografia}/{selectedYear}
+                          </div>
+                        </div>
+                        {selectedQuarter === tr.id && (
+                          <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
+                        )}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
-              <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-bold text-slate-900">
-                      Collegamento Outlook Desktop PC (http://127.0.0.1:5678)
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      Verifica se l&apos;eseguibile Windows PCCDesk_Outlook.exe è attivo e rileva gli account Outlook configurati.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleCheckOutlookBridge}
-                    disabled={bridgeCheck.status === 'checking'}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition cursor-pointer disabled:opacity-60"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 text-blue-600 ${
-                        bridgeCheck.status === 'checking' ? 'animate-spin' : ''
+              {/* Initial Data Choice */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
+                  <Database className="w-4 h-4 text-indigo-600" />
+                  <span>Dati Ordini Iniziali ({ordersCount} attualmente presenti)</span>
+                </div>
+                <div className="grid grid-cols-1 gap-2">
+                  {ordersCount > 0 && (
+                    <label
+                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
+                        dataChoice === 'keep_current'
+                          ? 'bg-blue-50/70 border-blue-500 ring-1 ring-blue-500/30'
+                          : 'bg-white border-slate-200 hover:border-slate-300'
                       }`}
-                    />
-                    <span>Verifica Ponte Outlook</span>
-                  </button>
-                </div>
-
-                {bridgeCheck.status === 'connected' && bridgeCheck.health && (
-                  <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 space-y-2">
-                    <div className="font-bold flex items-center gap-1.5">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>
-                        Ponte Outlook attivo ({bridgeCheck.health.outlookAvailable ? 'Outlook Desktop pronto' : 'Outlook non rilevato'})
-                      </span>
-                    </div>
-                    {bridgeCheck.health.accounts.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] text-emerald-800 font-semibold">Seleziona account:</span>
-                        {bridgeCheck.health.accounts.map((acc) => (
-                          <button
-                            key={acc}
-                            type="button"
-                            onClick={() => setEmailInput(acc)}
-                            className={`px-2 py-1 rounded-md text-[11px] font-mono border cursor-pointer transition ${
-                              emailInput.trim().toLowerCase() === acc.toLowerCase()
-                                ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'bg-white text-emerald-900 border-emerald-300 hover:bg-emerald-100'
-                            }`}
-                          >
-                            {acc}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {bridgeCheck.status === 'offline' && (
-                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                    Ponte locale non rilevato su questo PC in questo momento. Puoi comunque scaricare o avviare l&apos;eseguibile dalla scheda <strong>App Python</strong> dopo la configurazione.
-                  </div>
-                )}
-              </div>
-
-              <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/60 space-y-2.5 text-xs text-blue-950">
-                <div className="font-bold">Canali di invio disponibili in PCC Desk:</div>
-                <ul className="space-y-1 text-blue-900/90 list-disc pl-4">
-                  <li>
-                    <strong>Outlook Web & File .eml:</strong> funzionano subito senza installazioni aggiuntive.
-                  </li>
-                  <li>
-                    <strong>Microsoft 365 OAuth:</strong> invio diretto dal browser se configurato.
-                  </li>
-                  <li>
-                    <strong>Eseguibile Outlook Desktop (scheda &quot;App Python&quot;):</strong> collega il tuo Outlook desktop locale (solo posta lavoro) per invii massivi e automatici.
-                  </li>
-                </ul>
-                {onOpenPythonTab && (
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() => onOpenPythonTab(emailInput.trim())}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition cursor-pointer"
                     >
-                      <Mail className="w-3.5 h-3.5" />
-                      <span>Vai alla scheda App Python / Outlook (.EXE)</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+                      <input
+                        type="radio"
+                        name="dataChoice"
+                        checked={dataChoice === 'keep_current'}
+                        onChange={() => setDataChoice('keep_current')}
+                        className="mt-1 accent-blue-600"
+                      />
+                      <div className="text-xs">
+                        <div className="font-bold text-slate-900">
+                          Mantieni gli ordini attuali ({ordersCount} enti)
+                        </div>
+                        <div className="text-slate-500 mt-0.5">
+                          Conserva gli ordini già presenti nel tuo archivio.
+                        </div>
+                      </div>
+                    </label>
+                  )}
 
-          {/* STEP 4: Sicurezza & Riepilogo */}
-          {step === 4 && (
-            <div className="space-y-4">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Shield className="w-4 h-4 text-amber-600" />
-                  4. Protezione Accesso & Riepilogo Finale
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Scegli se proteggere l'apertura del gestionale con una password locale e verifica le impostazioni prima di iniziare.
-                </p>
+                  <label
+                    className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
+                      dataChoice === 'empty_sheet'
+                        ? 'bg-slate-100 border-slate-500 ring-1 ring-slate-500/30'
+                        : 'bg-white border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="dataChoice"
+                      checked={dataChoice === 'empty_sheet'}
+                      onChange={() => setDataChoice('empty_sheet')}
+                      className="mt-1 accent-slate-700"
+                    />
+                    <div className="text-xs">
+                      <div className="font-bold text-slate-900">
+                        Database vuoto (0 ordini, 0 modelli, 0 regole)
+                      </div>
+                      <div className="text-slate-500 mt-0.5">
+                        Inserisci ordini, modelli email e regole di automazione direttamente dalle schede principali.
+                      </div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition ${
+                      dataChoice === 'import_excel'
+                        ? 'bg-teal-50/70 border-teal-500 ring-1 ring-teal-500/30'
+                        : 'bg-white border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="dataChoice"
+                      checked={dataChoice === 'import_excel'}
+                      onChange={() => setDataChoice('import_excel')}
+                      className="mt-1 accent-teal-600"
+                    />
+                    <div className="text-xs">
+                      <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-teal-600" />
+                        <span>Importa subito il mio file Excel (.xlsx / .csv)</span>
+                      </div>
+                      <div className="text-slate-500 mt-0.5">
+                        Apre immediatamente la procedura di importazione guidata Excel al termine.
+                      </div>
+                    </div>
+                  </label>
+                </div>
               </div>
 
+              {/* Optional Access Password */}
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
@@ -1101,12 +1396,12 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     </div>
                     <div>
                       <div className="text-xs font-bold text-slate-900">
-                        Richiedi password all'apertura del programma
+                        Password di accesso al programma (Opzionale)
                       </div>
                       <div className="text-[11px] text-slate-500">
                         {securityConfig.accessPasswordHash
                           ? 'Password già configurata in precedenza.'
-                          : 'Imposta una password di accesso (opzionale).'}
+                          : 'Protegge l’apertura del gestionale su questo browser.'}
                       </div>
                     </div>
                   </div>
@@ -1175,7 +1470,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     onClick={onOpenSecurityModal}
                     className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
                   >
-                    Apri impostazioni avanzate sicurezza & passpartout amministratore →
+                    Apri impostazioni avanzate sicurezza &amp; passpartout amministratore →
                   </button>
                 </div>
               </div>
@@ -1185,31 +1480,35 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 <div className="text-xs font-bold text-emerald-950">Riepilogo Configurazione</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                   <div className="bg-white/90 px-3 py-2 rounded-lg border border-emerald-100">
-                    <span className="text-slate-500 block text-[10px] font-semibold uppercase">Periodo Attivo</span>
-                    <span className="font-bold text-slate-900">
+                    <span className="text-slate-500 block text-[10px] font-semibold uppercase">
+                      Utenza Email Invio *
+                    </span>
+                    <span className="font-mono font-bold text-emerald-800 truncate block">
+                      {trimmedEmail}
+                    </span>
+                  </div>
+                  <div className="bg-white/90 px-3 py-2 rounded-lg border border-emerald-100">
+                    <span className="text-slate-500 block text-[10px] font-semibold uppercase">
+                      Firebase &amp; Cloud Sync
+                    </span>
+                    <span className="font-bold text-slate-900 truncate block">
+                      {cloudUserEmail ? `${cloudUserEmail} (Attivo)` : 'Solo Locale'}
+                    </span>
+                  </div>
+                  <div className="bg-white/90 px-3 py-2 rounded-lg border border-emerald-100">
+                    <span className="text-slate-500 block text-[10px] font-semibold uppercase">
+                      Google Drive / PC
+                    </span>
+                    <span className="font-bold text-slate-900 truncate block">
+                      {driveTargetsCount > 0 ? `${driveTargetsCount} destinazioni attive` : 'Non configurato'}
+                    </span>
+                  </div>
+                  <div className="bg-white/90 px-3 py-2 rounded-lg border border-emerald-100">
+                    <span className="text-slate-500 block text-[10px] font-semibold uppercase">
+                      Periodo &amp; Archivio
+                    </span>
+                    <span className="font-bold text-slate-900 truncate block">
                       {selectedYear} · {selectedQuarterInfo?.nome}
-                    </span>
-                  </div>
-                  <div className="bg-white/90 px-3 py-2 rounded-lg border border-emerald-100">
-                    <span className="text-slate-500 block text-[10px] font-semibold uppercase">Dati Iniziali</span>
-                    <span className="font-bold text-slate-900">
-                      {dataChoice === 'keep_current'
-                        ? `Mantieni (${ordersCount} enti)`
-                        : dataChoice === 'import_excel'
-                        ? 'Svuota e Importa Excel'
-                        : 'Foglio vuoto (0 enti)'}
-                    </span>
-                  </div>
-                  <div className="bg-white/90 px-3 py-2 rounded-lg border border-emerald-100">
-                    <span className="text-slate-500 block text-[10px] font-semibold uppercase">Firebase & Cloud Sync</span>
-                    <span className="font-bold text-slate-900 truncate block">
-                      {ACTIVE_FIREBASE_INFO.projectId} · {cloudUserEmail || 'Locale'}
-                    </span>
-                  </div>
-                  <div className="bg-white/90 px-3 py-2 rounded-lg border border-emerald-100">
-                    <span className="text-slate-500 block text-[10px] font-semibold uppercase">Mittente Outlook</span>
-                    <span className="font-bold text-slate-900 truncate block">
-                      {emailInput.trim() || 'Da selezionare all’invio'}
                     </span>
                   </div>
                 </div>
@@ -1230,13 +1529,17 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Indietro</span>
               </button>
+            ) : !isEmailValid ? (
+              <span className="text-[11px] text-rose-700 font-semibold">
+                * Utenza email obbligatoria per iniziare
+              </span>
             ) : (
               <button
                 type="button"
-                onClick={() => onClose(true)}
-                className="px-3 py-2 text-xs font-medium text-slate-500 hover:text-slate-800 transition cursor-pointer"
+                onClick={handleWorkLocallyNow}
+                className="px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 underline-offset-2 hover:underline transition cursor-pointer"
               >
-                Salta per ora
+                Salta gli step facoltativi e salva
               </button>
             )}
           </div>
@@ -1245,10 +1548,14 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             {step < 4 ? (
               <button
                 type="button"
-                onClick={() => setStep((s) => Math.min(4, s + 1))}
-                className="flex items-center gap-1.5 px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition shadow-xs cursor-pointer"
+                onClick={() => handleGoToStep(Math.min(4, step + 1))}
+                className={`flex items-center gap-1.5 px-5 py-2 text-xs font-bold text-white rounded-lg transition shadow-xs cursor-pointer ${
+                  step === 1 && !isEmailValid
+                    ? 'bg-blue-400 hover:bg-blue-500'
+                    : 'bg-blue-600 hover:bg-blue-700'
+                }`}
               >
-                <span>Avanti</span>
+                <span>{step === 1 ? 'Avanti' : 'Salta / Avanti'}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             ) : (

@@ -26,9 +26,11 @@ import {
   deleteOrderInCloud,
   upsertTemplateInCloud,
   deleteTemplateInCloud,
+  batchDeleteTemplatesInCloud,
   upsertRuleInCloud,
   deleteRuleInCloud,
   batchUpsertRulesInCloud,
+  batchDeleteRulesInCloud,
   addLogInCloud,
   clearLogsInCloud,
   replaceAllPlaceholdersInCloud,
@@ -47,6 +49,10 @@ import {
   LocalFileSyncHandle,
 } from './services/driveSync';
 import { ImportMergeMode } from './components/ImportExcelModal';
+import {
+  clearLocalOutlookBridgeData,
+  checkOutlookBridgeHealth,
+} from './services/outlookBridge';
 import {
   loadOrders,
   saveOrders,
@@ -70,6 +76,11 @@ import {
   saveSharedWorkEmail,
   loadQueuedEmails,
   saveQueuedEmails,
+  isLegacyDemoOrder,
+  isLegacyDemoLog,
+  isLegacyPreseededTemplate,
+  isLegacyPreseededRule,
+  sanitizeLegacyRuleStats,
 } from './utils/storage';
 import {
   Order,
@@ -174,6 +185,18 @@ export default function App() {
   const hadCloudPlaceholdersRef = useRef<boolean>(false);
   const cloudDriveTargetIdsRef = useRef<Set<string>>(new Set());
   const cloudSecurityExistsRef = useRef<boolean>(false);
+  const purgedLegacyCloudWorkspacesRef = useRef<{
+    orders: Set<string>;
+    logs: Set<string>;
+    templates: Set<string>;
+    rules: Set<string>;
+  }>({
+    orders: new Set(),
+    logs: new Set(),
+    templates: new Set(),
+    rules: new Set(),
+  });
+  const logsRef = useRef<EmailLog[]>(logs);
 
   // Modals States
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
@@ -189,7 +212,9 @@ export default function App() {
   const [isAdminSecurityModalOpen, setIsAdminSecurityModalOpen] = useState(false);
   const [isDriveSyncModalOpen, setIsDriveSyncModalOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
-  const [isSetupWizardOpen, setIsSetupWizardOpen] = useState<boolean>(() => !loadSetupCompleted());
+  const [isSetupWizardOpen, setIsSetupWizardOpen] = useState<boolean>(
+    () => !loadSetupCompleted() || !loadOutlookSenderEmail().trim()
+  );
   const [openImportTrigger, setOpenImportTrigger] = useState(0);
 
   const activeOrders = useMemo(() => orders.filter((o) => !o.cestinato), [orders]);
@@ -218,6 +243,7 @@ export default function App() {
   }, [rules]);
 
   useEffect(() => {
+    logsRef.current = logs;
     saveLogs(logs);
   }, [logs]);
 
@@ -240,6 +266,40 @@ export default function App() {
   useEffect(() => {
     saveQueuedEmails(queuedEmails);
   }, [queuedEmails]);
+
+  // When running locally via PCCDesk_Outlook.exe / avvia_app_windows.bat (http://127.0.0.1:5678),
+  // hydrate pre-configured sender email & period from dati_gestionale.json so user works immediately.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const host = window.location?.hostname || '';
+    const isLocalHost = host === '127.0.0.1' || host === 'localhost';
+    if (!isLocalHost) return;
+
+    let cancelled = false;
+    checkOutlookBridgeHealth()
+      .then((health) => {
+        if (cancelled || !health?.ok) return;
+        const sender = (health.selectedSender || '').trim();
+        if (sender && !loadOutlookSenderEmail().trim()) {
+          setOutlookSenderEmail(sender);
+          saveOutlookSenderEmail(sender);
+        }
+        if (typeof health.activeYear === 'number' && health.activeYear >= 2020) {
+          setCurrentYear(health.activeYear);
+        }
+        if (
+          health.activeQuarter &&
+          ['T1_APRILE', 'T2_LUGLIO', 'T3_OTTOBRE', 'T4_GENNAIO'].includes(health.activeQuarter)
+        ) {
+          setCurrentQuarter(health.activeQuarter as Trimestre);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const driveSyncOrders = useMemo(
     () => activeOrders.filter((o) => (o.annoCompetenza || currentYear) === currentYear),
@@ -460,9 +520,25 @@ export default function App() {
         unsubOrders = subscribeUserOrders(
           wsCtx.workspaceUid,
           (cloudOrders) => {
-            cloudOrderIdsRef.current = new Set(cloudOrders.map((o) => sanitizeDocId(o.id)));
-            setOrders(cloudOrders);
+            const legacyDemoOrders = cloudOrders.filter((o) => isLegacyDemoOrder(o));
+            const cleanCloudOrders =
+              legacyDemoOrders.length > 0
+                ? cloudOrders.filter((o) => !isLegacyDemoOrder(o))
+                : cloudOrders;
+            cloudOrderIdsRef.current = new Set(cleanCloudOrders.map((o) => sanitizeDocId(o.id)));
+            setOrders(cleanCloudOrders);
             setCloudStatus('synced');
+
+            if (
+              legacyDemoOrders.length > 0 &&
+              !purgedLegacyCloudWorkspacesRef.current.orders.has(wsCtx.workspaceUid)
+            ) {
+              purgedLegacyCloudWorkspacesRef.current.orders.add(wsCtx.workspaceUid);
+              batchDeleteOrdersInCloud(
+                wsCtx.workspaceUid,
+                legacyDemoOrders.map((o) => o.id)
+              ).catch(console.error);
+            }
           },
           () => setCloudStatus('error'),
           user.email,
@@ -472,8 +548,24 @@ export default function App() {
         unsubTemplates = subscribeUserTemplates(
           wsCtx.workspaceUid,
           (cloudTpls) => {
-            cloudTemplateIdsRef.current = new Set(cloudTpls.map((t) => sanitizeDocId(t.id)));
-            setTemplates(cloudTpls);
+            const legacyTpls = cloudTpls.filter((t) => isLegacyPreseededTemplate(t));
+            const cleanCloudTpls =
+              legacyTpls.length > 0
+                ? cloudTpls.filter((t) => !isLegacyPreseededTemplate(t))
+                : cloudTpls;
+            cloudTemplateIdsRef.current = new Set(cleanCloudTpls.map((t) => sanitizeDocId(t.id)));
+            setTemplates(cleanCloudTpls);
+
+            if (
+              legacyTpls.length > 0 &&
+              !purgedLegacyCloudWorkspacesRef.current.templates.has(wsCtx.workspaceUid)
+            ) {
+              purgedLegacyCloudWorkspacesRef.current.templates.add(wsCtx.workspaceUid);
+              batchDeleteTemplatesInCloud(
+                wsCtx.workspaceUid,
+                legacyTpls.map((t) => t.id)
+              ).catch(console.error);
+            }
           },
           user.email,
           wsCtx.isCollaborator
@@ -482,8 +574,38 @@ export default function App() {
         unsubRules = subscribeUserRules(
           wsCtx.workspaceUid,
           (cloudRules) => {
-            cloudRuleIdsRef.current = new Set(cloudRules.map((r) => sanitizeDocId(r.id)));
-            setRules(cloudRules);
+            const legacyRules = cloudRules.filter((r) => isLegacyPreseededRule(r));
+            const cleanCloudRules =
+              legacyRules.length > 0
+                ? cloudRules.filter((r) => !isLegacyPreseededRule(r))
+                : cloudRules;
+            const cloudRuleIds = new Set(cleanCloudRules.map((r) => sanitizeDocId(r.id)));
+            cloudRuleIdsRef.current = cloudRuleIds;
+            const hasRealLogsNow = logsRef.current.some((l) => !isLegacyDemoLog(l));
+            const { rules: sanitizedRules, changed } = sanitizeLegacyRuleStats(
+              cleanCloudRules,
+              hasRealLogsNow
+            );
+            setRules(sanitizedRules);
+            if (!purgedLegacyCloudWorkspacesRef.current.rules.has(wsCtx.workspaceUid)) {
+              if (legacyRules.length > 0 || changed) {
+                purgedLegacyCloudWorkspacesRef.current.rules.add(wsCtx.workspaceUid);
+              }
+              if (legacyRules.length > 0) {
+                batchDeleteRulesInCloud(
+                  wsCtx.workspaceUid,
+                  legacyRules.map((r) => r.id)
+                ).catch(console.error);
+              }
+              if (changed && sanitizedRules.length > 0) {
+                batchUpsertRulesInCloud(
+                  wsCtx.workspaceUid,
+                  sanitizedRules,
+                  cloudRuleIds,
+                  wsCtx.authorizedEmails
+                ).catch(console.error);
+              }
+            }
           },
           user.email,
           wsCtx.isCollaborator
@@ -492,8 +614,24 @@ export default function App() {
         unsubLogs = subscribeUserLogs(
           wsCtx.workspaceUid,
           (cloudLogs) => {
-            cloudLogIdsRef.current = new Set(cloudLogs.map((l) => sanitizeDocId(l.id)));
-            setLogs(cloudLogs);
+            const legacyDemoLogs = cloudLogs.filter((l) => isLegacyDemoLog(l));
+            const cleanCloudLogs =
+              legacyDemoLogs.length > 0
+                ? cloudLogs.filter((l) => !isLegacyDemoLog(l))
+                : cloudLogs;
+            cloudLogIdsRef.current = new Set(cleanCloudLogs.map((l) => sanitizeDocId(l.id)));
+            setLogs(cleanCloudLogs);
+
+            if (
+              legacyDemoLogs.length > 0 &&
+              !purgedLegacyCloudWorkspacesRef.current.logs.has(wsCtx.workspaceUid)
+            ) {
+              purgedLegacyCloudWorkspacesRef.current.logs.add(wsCtx.workspaceUid);
+              clearLogsInCloud(
+                wsCtx.workspaceUid,
+                legacyDemoLogs.map((l) => l.id)
+              ).catch(console.error);
+            }
           },
           user.email,
           wsCtx.isCollaborator
@@ -1458,13 +1596,23 @@ export default function App() {
   };
 
   const handleEmptyAllOrders = () => {
+    clearLocalOutlookBridgeData().catch(() => {});
     const allOrderIds = orders.map((o) => o.id);
     const allLogIds = logs.map((l) => l.id);
-    if (allOrderIds.length === 0 && allLogIds.length === 0) return;
+    const resetRules = rules.map((r) => ({ ...r, totaleInvii: 0, ultimoControllo: undefined }));
+    const hasRuleCounters = rules.some((r) => (r.totaleInvii || 0) > 0 || Boolean(r.ultimoControllo));
+
+    if (allOrderIds.length === 0 && allLogIds.length === 0 && queuedEmails.length === 0 && !hasRuleCounters) {
+      return;
+    }
 
     pushUndoSnapshot(orders);
     setOrders([]);
     setLogs([]);
+    setQueuedEmails([]);
+    if (hasRuleCounters) {
+      setRules(resetRules);
+    }
 
     if (cloudUser && activeWorkspaceUid) {
       if (allOrderIds.length > 0) {
@@ -1473,11 +1621,19 @@ export default function App() {
       if (allLogIds.length > 0) {
         clearLogsInCloud(activeWorkspaceUid, allLogIds).catch(console.error);
       }
+      if (hasRuleCounters && resetRules.length > 0) {
+        batchUpsertRulesInCloud(
+          activeWorkspaceUid,
+          resetRules,
+          cloudRuleIdsRef.current,
+          activeAuthorizedEmails
+        ).catch(console.error);
+      }
     }
 
     setPeriodNotification({
-      message: 'Database ordini svuotato completamente!',
-      sub: 'Ora l’archivio è a 0 enti: puoi inserire i tuoi ordini o importarli da Excel.',
+      message: 'Archivio completamente azzerato!',
+      sub: '0 ordini, 0 log e 0 coda: ora puoi inserire i tuoi dati reali e simulare l’utilizzo.',
     });
     setTimeout(() => setPeriodNotification(null), 5000);
   };
@@ -1506,12 +1662,37 @@ export default function App() {
     }
 
     if (dataChoice === 'empty_sheet' || dataChoice === 'import_excel') {
+      clearLocalOutlookBridgeData().catch(() => {});
       const allOrderIds = orders.map((o) => o.id);
+      const allLogIds = logs.map((l) => l.id);
+      const resetRules = rules.map((r) => ({ ...r, totaleInvii: 0, ultimoControllo: undefined }));
+      const hasRuleCounters = rules.some((r) => (r.totaleInvii || 0) > 0 || Boolean(r.ultimoControllo));
+
       if (allOrderIds.length > 0) {
         pushUndoSnapshot(orders);
         setOrders([]);
         if (cloudUser && activeWorkspaceUid) {
           batchDeleteOrdersInCloud(activeWorkspaceUid, allOrderIds).catch(console.error);
+        }
+      }
+      if (allLogIds.length > 0) {
+        setLogs([]);
+        if (cloudUser && activeWorkspaceUid) {
+          clearLogsInCloud(activeWorkspaceUid, allLogIds).catch(console.error);
+        }
+      }
+      if (queuedEmails.length > 0) {
+        setQueuedEmails([]);
+      }
+      if (hasRuleCounters) {
+        setRules(resetRules);
+        if (cloudUser && activeWorkspaceUid && resetRules.length > 0) {
+          batchUpsertRulesInCloud(
+            activeWorkspaceUid,
+            resetRules,
+            cloudRuleIdsRef.current,
+            activeAuthorizedEmails
+          ).catch(console.error);
         }
       }
     }
@@ -1737,13 +1918,23 @@ export default function App() {
 
       <SetupWizardModal
         isOpen={isSetupWizardOpen}
-        onClose={(markCompleted) => {
+        onClose={(markCompleted, confirmedOutlookEmail) => {
+          const effectiveEmail = (confirmedOutlookEmail ?? outlookSenderEmail).trim();
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(effectiveEmail)) {
+            return;
+          }
+          if (confirmedOutlookEmail !== undefined && effectiveEmail !== outlookSenderEmail.trim()) {
+            setOutlookSenderEmail(effectiveEmail);
+          }
           if (markCompleted) saveSetupCompleted(true);
           setIsSetupWizardOpen(false);
         }}
         currentYear={currentYear}
         currentQuarter={currentQuarter}
         ordersCount={activeOrders.length}
+        templates={templates}
+        rules={rules}
+        placeholders={placeholders}
         cloudUserEmail={cloudUser?.email || null}
         cloudStatus={cloudStatus}
         workspaceContext={workspaceContext}
@@ -1759,8 +1950,10 @@ export default function App() {
           if (email !== undefined) {
             setOutlookSenderEmail(email);
           }
-          saveSetupCompleted(true);
-          setIsSetupWizardOpen(false);
+          if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((email ?? outlookSenderEmail).trim())) {
+            saveSetupCompleted(true);
+            setIsSetupWizardOpen(false);
+          }
           setActiveTab('python');
         }}
         onSaveSecurityConfig={handleSaveSecurityConfig}

@@ -59,9 +59,18 @@ import datetime
 import threading
 import subprocess
 import webbrowser
+import socket
+import mimetypes
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
+
+try:
+    import ctypes
+    ctypes.windll.shcore.SetProcessDpiAwareness(1)
+except Exception:
+    pass
 
 try:
     import win32com.client as win32
@@ -94,11 +103,39 @@ DEFAULT_RULES = json.loads(${jsonRules})
 DEFAULT_PLACEHOLDERS = json.loads(${jsonPlaceholders})
 
 DATA_LOCK = threading.Lock()
-GUI_INSTANCE = None
+
+
+def get_webapp_dir():
+    candidates = [
+        os.path.join(APP_DIR, "webapp"),
+        os.path.join(getattr(sys, "_MEIPASS", APP_DIR), "webapp"),
+    ]
+    for candidate in candidates:
+        if os.path.isfile(os.path.join(candidate, "index.html")):
+            return os.path.abspath(candidate)
+    return None
+
+
+def resolve_webapp_url(configured_url=""):
+    local_dir = get_webapp_dir()
+    url = str(configured_url or "").strip()
+    if local_dir:
+        if (
+            not url
+            or url.startswith("http://127.0.0.1")
+            or url.startswith("http://localhost")
+            or "://ais-dev-" in url
+        ):
+            return f"http://localhost:{BRIDGE_PORT}/"
+    if url:
+        return url
+    if local_dir:
+        return f"http://localhost:{BRIDGE_PORT}/"
+    return ""
 
 
 def open_desktop_webapp(url):
-    target_url = str(url or "").strip()
+    target_url = resolve_webapp_url(url)
     if not target_url or not target_url.startswith(("http://", "https://")):
         return False, "URL web gestionale non valido o non impostato."
 
@@ -145,6 +182,29 @@ def open_desktop_webapp(url):
         return False, str(e)
 
 
+LEGACY_DEMO_CREDENTIALS_BY_COMUNE = {
+    "sesto san giovanni": "sesto_tributi",
+    "cernusco sul naviglio": "cernusco_spid_adm",
+    "desio": "desio_entrate_admin",
+    "legnano": "legnano_servizio",
+    "rho": "rho_ragioneria",
+}
+
+
+def clean_comune_name(name):
+    if not name:
+        return ""
+    return re.sub(r"^Comune\\s+di\\s+", "", str(name), flags=re.IGNORECASE).strip()
+
+
+def is_legacy_demo_order(order):
+    if not isinstance(order, dict):
+        return False
+    comune = clean_comune_name(order.get("nomeComune", "")).lower()
+    username = str((order.get("credenziali") or {}).get("nomeUtente") or "").strip().lower()
+    return bool(comune and username and LEGACY_DEMO_CREDENTIALS_BY_COMUNE.get(comune) == username)
+
+
 def init_environment():
     if not os.path.exists(TEMPLATES_DIR):
         os.makedirs(TEMPLATES_DIR, exist_ok=True)
@@ -159,16 +219,20 @@ def init_environment():
                 f.write("---CORPO---\\n")
                 f.write(tpl.get("corpo", ""))
 
+    clean_defaults = [o for o in DEFAULT_ORDERS if not is_legacy_demo_order(o)]
     if not os.path.exists(DATA_FILE):
         with open(DATA_FILE, "w", encoding="utf-8") as f:
             json.dump({
-                "orders": DEFAULT_ORDERS,
+                "orders": clean_defaults,
                 "templates": DEFAULT_TEMPLATES,
                 "rules": DEFAULT_RULES,
                 "placeholders": DEFAULT_PLACEHOLDERS,
                 "activeYear": ACTIVE_YEAR,
                 "activeQuarter": ACTIVE_QUARTER,
                 "webAppUrl": WEB_APP_URL,
+                "outlookPaired": False,
+                "outlookSenderEmail": TARGET_OUTLOOK_SENDER,
+                "autoStartWindows": True,
                 "testMode": DEFAULT_TEST_MODE,
                 "testRecipientEmail": DEFAULT_TEST_RECIPIENT,
                 "dispatchedKeys": []
@@ -195,17 +259,37 @@ def load_data():
                     data["testRecipientEmail"] = DEFAULT_TEST_RECIPIENT
                 if "webAppUrl" not in data:
                     data["webAppUrl"] = WEB_APP_URL
+                if "outlookPaired" not in data:
+                    data["outlookPaired"] = False
+                if "outlookSenderEmail" not in data:
+                    data["outlookSenderEmail"] = TARGET_OUTLOOK_SENDER
+                if "autoStartWindows" not in data:
+                    data["autoStartWindows"] = True
+                raw_orders = data.get("orders") or []
+                if not isinstance(raw_orders, list):
+                    raw_orders = []
+                cleaned_orders = [o for o in raw_orders if not is_legacy_demo_order(o)]
+                data["orders"] = cleaned_orders
+                if len(cleaned_orders) != len(raw_orders):
+                    try:
+                        with open(DATA_FILE, "w", encoding="utf-8") as wf:
+                            json.dump(data, wf, indent=2, ensure_ascii=False)
+                    except Exception:
+                        pass
                 return data
         except Exception as e:
             print(f"Errore caricamento {DATA_FILE}: {e}")
             return {
-                "orders": DEFAULT_ORDERS,
+                "orders": [o for o in DEFAULT_ORDERS if not is_legacy_demo_order(o)],
                 "templates": DEFAULT_TEMPLATES,
                 "rules": DEFAULT_RULES,
                 "placeholders": DEFAULT_PLACEHOLDERS,
                 "activeYear": ACTIVE_YEAR,
                 "activeQuarter": ACTIVE_QUARTER,
                 "webAppUrl": WEB_APP_URL,
+                "outlookPaired": False,
+                "outlookSenderEmail": TARGET_OUTLOOK_SENDER,
+                "autoStartWindows": True,
                 "testMode": DEFAULT_TEST_MODE,
                 "testRecipientEmail": DEFAULT_TEST_RECIPIENT,
                 "dispatchedKeys": []
@@ -227,12 +311,6 @@ def log_event(message):
             f.write(entry)
     except Exception:
         pass
-
-
-def clean_comune_name(name):
-    if not name:
-        return ""
-    return re.sub(r"^Comune\\s+di\\s+", "", str(name), flags=re.IGNORECASE).strip()
 
 
 def is_materiale_mancante(order):
@@ -705,6 +783,14 @@ def wrap_outlook_html(fragment):
     )
 
 
+def extract_email_address(raw):
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    m = re.search(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", s)
+    return m.group(0).strip() if m else s
+
+
 def list_outlook_accounts():
     if not OUTLOOK_AVAILABLE:
         return []
@@ -715,10 +801,9 @@ def list_outlook_accounts():
         for acc in outlook.Session.Accounts:
             smtp = str(getattr(acc, "SmtpAddress", "") or "").strip()
             disp = str(getattr(acc, "DisplayName", "") or "").strip()
-            if smtp:
-                res.append(smtp)
-            elif disp:
-                res.append(disp)
+            val = extract_email_address(smtp) or extract_email_address(disp) or smtp or disp
+            if val and val not in res:
+                res.append(val)
         return res
     except Exception:
         return []
@@ -734,15 +819,20 @@ def send_via_outlook(recipient, subject, body, mode="display", sender_email=None
     try:
         outlook = win32.Dispatch("Outlook.Application")
         mail = outlook.CreateItem(0)
-        chosen_sender = (sender_email or TARGET_OUTLOOK_SENDER or "").strip().lower()
+        chosen_raw = (sender_email or TARGET_OUTLOOK_SENDER or "").strip().lower()
+        chosen_email = extract_email_address(chosen_raw).lower()
         used_acc = ""
-        if chosen_sender:
+        if chosen_raw:
             for acc in outlook.Session.Accounts:
                 smtp = str(getattr(acc, "SmtpAddress", "") or "").strip().lower()
                 disp = str(getattr(acc, "DisplayName", "") or "").strip().lower()
-                if smtp == chosen_sender or disp == chosen_sender:
+                if (
+                    smtp == chosen_raw
+                    or disp == chosen_raw
+                    or (chosen_email and (smtp == chosen_email or chosen_email in disp or chosen_email in smtp))
+                ):
                     mail._oleobj_.Invoke(*(64209, 0, 8, 0, acc))
-                    used_acc = smtp or disp
+                    used_acc = extract_email_address(smtp or disp) or smtp or disp
                     break
         mail.To = recipient
         mail.Subject = subject
@@ -948,6 +1038,223 @@ def evaluate_rule_for_order(
 
 
 
+CURRENT_OUTLOOK_SENDER = TARGET_OUTLOOK_SENDER
+CONNECTOR_APP = None
+
+
+AUTOSTART_REG_PATH = r"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+AUTOSTART_VALUE_NAME = "PCCDeskOutlookBridge"
+
+
+def get_autostart_command():
+    if IS_FROZEN_EXE:
+        return f'"{sys.executable}" --background'
+    return f'"{sys.executable}" "{os.path.abspath(__file__)}" --background'
+
+
+def is_windows_autostart_enabled():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_REG_PATH, 0, winreg.KEY_READ) as k:
+            val, _ = winreg.QueryValueEx(k, AUTOSTART_VALUE_NAME)
+            return bool(str(val or "").strip())
+    except Exception:
+        return False
+
+
+def set_windows_autostart(enabled):
+    try:
+        import winreg
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, AUTOSTART_REG_PATH, 0, winreg.KEY_SET_VALUE) as k:
+            if enabled:
+                winreg.SetValueEx(k, AUTOSTART_VALUE_NAME, 0, winreg.REG_SZ, get_autostart_command())
+            else:
+                try:
+                    winreg.DeleteValue(k, AUTOSTART_VALUE_NAME)
+                except FileNotFoundError:
+                    pass
+        return True, "Avvio automatico aggiornato"
+    except Exception as e:
+        return False, str(e)
+
+
+def probe_existing_bridge(timeout=0.6):
+    try:
+        import urllib.request
+        with urllib.request.urlopen(f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/health", timeout=timeout) as resp:
+            if resp.status == 200:
+                return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        pass
+    return None
+
+
+def notify_existing_bridge_show_pair():
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/show-pair",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+try:
+    import win32gui
+    import win32con
+    import win32api
+    TRAY_AVAILABLE = True
+except Exception:
+    TRAY_AVAILABLE = False
+
+
+class WindowsTrayIcon:
+    """Icona nativa nella barra di sistema Windows (vicino all'orologio) via pywin32."""
+    WM_TRAYICON = 1044
+    CMD_OPEN_WEB = 1001
+    CMD_PAIR_OUTLOOK = 1002
+    CMD_TOGGLE_AUTOSTART = 1003
+    CMD_EXIT = 1004
+
+    def __init__(self, app):
+        self.app = app
+        self.hwnd = None
+        self._thread = None
+        self._stopped = False
+
+    def start(self):
+        if not TRAY_AVAILABLE:
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _get_tooltip(self):
+        sender = (self.app.sender_email or "").strip() if self.app else ""
+        if sender:
+            return f"PCC Desk Outlook ({sender})"[:120]
+        return "PCC Desk - Connettore Outlook"
+
+    def update_tooltip(self):
+        if not TRAY_AVAILABLE or not self.hwnd:
+            return
+        try:
+            nid = (
+                self.hwnd,
+                0,
+                win32gui.NIF_TIP,
+                self.WM_TRAYICON,
+                0,
+                self._get_tooltip(),
+            )
+            win32gui.Shell_NotifyIcon(win32gui.NIM_MODIFY, nid)
+        except Exception:
+            pass
+
+    def _run(self):
+        try:
+            wc = win32gui.WNDCLASS()
+            hinst = win32api.GetModuleHandle(None)
+            wc.hInstance = hinst
+            wc.lpszClassName = "PCCDeskOutlookTrayClass"
+            wc.lpfnWndProc = self._wnd_proc
+            try:
+                class_atom = win32gui.RegisterClass(wc)
+            except Exception:
+                class_atom = wc.lpszClassName
+
+            self.hwnd = win32gui.CreateWindow(
+                class_atom,
+                "PCCDeskOutlookTray",
+                0,
+                0, 0, 0, 0,
+                0, 0, hinst, None
+            )
+            hicon = win32gui.LoadIcon(0, win32con.IDI_APPLICATION)
+            flags = win32gui.NIF_ICON | win32gui.NIF_MESSAGE | win32gui.NIF_TIP
+            nid = (self.hwnd, 0, flags, self.WM_TRAYICON, hicon, self._get_tooltip())
+            win32gui.Shell_NotifyIcon(win32gui.NIM_ADD, nid)
+            win32gui.PumpMessages()
+        except Exception as e:
+            log_event(f"Tray Windows non attiva ({e})")
+
+    def _show_menu(self):
+        try:
+            menu = win32gui.CreatePopupMenu()
+            win32gui.AppendMenu(menu, win32con.MF_STRING, self.CMD_OPEN_WEB, "Apri Gestionale PCC Desk")
+            win32gui.AppendMenu(menu, win32con.MF_STRING, self.CMD_PAIR_OUTLOOK, "Cambia Account Outlook...")
+            autostart_flags = win32con.MF_STRING | (
+                win32con.MF_CHECKED if is_windows_autostart_enabled() else win32con.MF_UNCHECKED
+            )
+            win32gui.AppendMenu(menu, autostart_flags, self.CMD_TOGGLE_AUTOSTART, "Resta collegato all'avvio di Windows")
+            win32gui.AppendMenu(menu, win32con.MF_SEPARATOR, 0, "")
+            win32gui.AppendMenu(menu, win32con.MF_STRING, self.CMD_EXIT, "Esci dal Connettore Outlook")
+
+            pos = win32gui.GetCursorPos()
+            win32gui.SetForegroundWindow(self.hwnd)
+            win32gui.TrackPopupMenu(
+                menu,
+                win32con.TPM_LEFTALIGN | win32con.TPM_BOTTOMALIGN | win32con.TPM_RIGHTBUTTON,
+                pos[0],
+                pos[1],
+                0,
+                self.hwnd,
+                None
+            )
+            win32gui.PostMessage(self.hwnd, win32con.WM_NULL, 0, 0)
+        except Exception:
+            pass
+
+    def _wnd_proc(self, hwnd, msg, wparam, lparam):
+        if msg == self.WM_TRAYICON:
+            if lparam == win32con.WM_LBUTTONDBLCLK:
+                if self.app:
+                    self.app.after(0, self.app.open_webapp)
+            elif lparam == win32con.WM_RBUTTONUP:
+                self._show_menu()
+            return 0
+        elif msg == win32con.WM_COMMAND:
+            cmd = win32api.LOWORD(wparam)
+            if self.app:
+                if cmd == self.CMD_OPEN_WEB:
+                    self.app.after(0, self.app.open_webapp)
+                elif cmd == self.CMD_PAIR_OUTLOOK:
+                    self.app.after(0, self.app.show_pairing_window)
+                elif cmd == self.CMD_TOGGLE_AUTOSTART:
+                    self.app.after(0, self.app.toggle_autostart_from_tray)
+                elif cmd == self.CMD_EXIT:
+                    self.app.after(0, self.app.quit_app)
+            return 0
+        elif msg == win32con.WM_DESTROY:
+            try:
+                win32gui.Shell_NotifyIcon(win32gui.NIM_DELETE, (hwnd, 0))
+            except Exception:
+                pass
+            try:
+                win32gui.PostQuitMessage(0)
+            except Exception:
+                pass
+            return 0
+        return win32gui.DefWindowProc(hwnd, msg, wparam, lparam)
+
+    def stop(self):
+        if self._stopped or not TRAY_AVAILABLE or not self.hwnd:
+            return
+        self._stopped = True
+        try:
+            win32gui.Shell_NotifyIcon(win32gui.NIM_DELETE, (self.hwnd, 0))
+        except Exception:
+            pass
+        try:
+            win32gui.PostMessage(self.hwnd, win32con.WM_CLOSE, 0, 0)
+        except Exception:
+            pass
+
+
 class OutlookBridgeHandler(BaseHTTPRequestHandler):
     def _send_cors(self, code=200):
         self.send_response(code)
@@ -961,28 +1268,105 @@ class OutlookBridgeHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self._send_cors(204)
 
+    def _send_static_webapp(self, raw_path):
+        webapp_dir = get_webapp_dir()
+        if not webapp_dir:
+            self._send_cors(404)
+            self.wfile.write(b'{"error":"Not found"}')
+            return
+
+        clean_path = urllib.parse.unquote(str(raw_path or "/").split("?", 1)[0])
+        rel = clean_path.lstrip("/") or "index.html"
+        req_host = str(self.headers.get("Host") or "").lower()
+        ext_check = os.path.splitext(rel)[1].lower()
+        if req_host.startswith("127.0.0.1") and (rel == "index.html" or not ext_check):
+            loc = f"http://localhost:{BRIDGE_PORT}{raw_path or '/'}"
+            self.send_response(302)
+            self.send_header("Location", loc)
+            self.end_headers()
+            return
+
+        target_path = os.path.realpath(os.path.join(webapp_dir, rel))
+        if not (target_path == webapp_dir or target_path.startswith(webapp_dir + os.sep)):
+            self._send_cors(403)
+            self.wfile.write(b'{"error":"Forbidden"}')
+            return
+
+        if not os.path.isfile(target_path):
+            ext = os.path.splitext(rel)[1].lower()
+            if ext and ext not in (".html",):
+                self._send_cors(404)
+                self.wfile.write(b'{"error":"Asset not found"}')
+                return
+            target_path = os.path.join(webapp_dir, "index.html")
+
+        ext = os.path.splitext(target_path)[1].lower()
+        mime_overrides = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "application/javascript; charset=utf-8",
+            ".mjs": "application/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".webmanifest": "application/manifest+json; charset=utf-8",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".ico": "image/x-icon",
+            ".woff2": "font/woff2",
+        }
+        ctype = mime_overrides.get(ext) or mimetypes.guess_type(target_path)[0] or "application/octet-stream"
+        try:
+            with open(target_path, "rb") as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(body)
+        except Exception as e:
+            self._send_cors(500)
+            self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+
     def do_GET(self):
         if self.path.startswith("/health"):
             accounts = list_outlook_accounts() if OUTLOOK_AVAILABLE else []
-            test_mode = bool(GUI_INSTANCE.test_mode_enabled.get()) if GUI_INSTANCE else DEFAULT_TEST_MODE
-            orders_cnt = len(GUI_INSTANCE.orders) if GUI_INSTANCE else len(DEFAULT_ORDERS)
-            rules_cnt = len(GUI_INSTANCE.rules) if GUI_INSTANCE else len(DEFAULT_RULES)
+            data = CONNECTOR_APP.data if CONNECTOR_APP else load_data()
+            test_mode = bool(CONNECTOR_APP.test_mode) if CONNECTOR_APP else bool(data.get("testMode", DEFAULT_TEST_MODE))
+            orders_cnt = len(CONNECTOR_APP.orders) if CONNECTOR_APP else len(data.get("orders") or [])
+            rules_cnt = len(CONNECTOR_APP.rules) if CONNECTOR_APP else len(data.get("rules") or [])
+            paired = bool(CONNECTOR_APP.paired) if CONNECTOR_APP else bool(data.get("outlookPaired", False))
+            selected_sender = (
+                (CONNECTOR_APP.sender_email if CONNECTOR_APP else "")
+                or str(data.get("outlookSenderEmail") or CURRENT_OUTLOOK_SENDER or TARGET_OUTLOOK_SENDER or "").strip()
+            )
+            web_url = resolve_webapp_url(
+                (CONNECTOR_APP.web_app_url if CONNECTOR_APP else "")
+                or str(data.get("webAppUrl") or WEB_APP_URL or "").strip()
+            )
             self._send_cors(200)
             self.wfile.write(json.dumps({
                 "ok": True,
                 "outlookAvailable": OUTLOOK_AVAILABLE,
                 "accounts": accounts,
+                "paired": paired,
+                "selectedSender": selected_sender,
+                "webAppUrl": web_url,
+                "localWebAppAvailable": bool(get_webapp_dir()),
+                "activeYear": data.get("activeYear") or ACTIVE_YEAR,
+                "activeQuarter": data.get("activeQuarter") or ACTIVE_QUARTER,
                 "isFrozenExe": IS_FROZEN_EXE,
                 "testMode": test_mode,
                 "ordersCount": orders_cnt,
                 "rulesCount": rules_cnt,
-                "version": "2.1"
+                "version": "3.1"
             }).encode("utf-8"))
         else:
-            self._send_cors(404)
-            self.wfile.write(b'{"error":"Not found"}')
+            self._send_static_webapp(self.path)
 
     def do_POST(self):
+        global CURRENT_OUTLOOK_SENDER
         if self.path.startswith("/dispatch"):
             length = int(self.headers.get("Content-Length", "0") or 0)
             raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -994,13 +1378,17 @@ class OutlookBridgeHandler(BaseHTTPRequestHandler):
                 body_html = payload.get("bodyHtml")
                 mode = str(payload.get("mode", "draft"))
                 dry_run = bool(payload.get("dryRun", False))
-                sender = str(payload.get("senderEmail") or TARGET_OUTLOOK_SENDER or "").strip()
+                sender = str(
+                    payload.get("senderEmail")
+                    or (CONNECTOR_APP.sender_email if CONNECTOR_APP else "")
+                    or CURRENT_OUTLOOK_SENDER
+                    or TARGET_OUTLOOK_SENDER
+                    or ""
+                ).strip()
                 if not to:
                     raise ValueError("Destinatario mancante")
                 if dry_run:
                     log_event(f"[DRY-RUN BRIDGE] Simulazione verso {to} | Oggetto: {subject}")
-                    if GUI_INSTANCE:
-                        GUI_INSTANCE.after(0, lambda: GUI_INSTANCE.log_gui(f"[DRY-RUN BRIDGE] Ricevuto test da browser -> {to} ({subject})"))
                     self._send_cors(200)
                     self.wfile.write(json.dumps({
                         "ok": True,
@@ -1020,6 +1408,71 @@ class OutlookBridgeHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send_cors(500)
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+        elif self.path.startswith("/pair"):
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+                sender = str(payload.get("senderEmail") or "").strip()
+                web_url = str(payload.get("webAppUrl") or "").strip()
+                auto_start = payload.get("autoStartWindows")
+                if not sender or "@" not in sender:
+                    raise ValueError("Inserisci un indirizzo email Outlook valido.")
+
+                CURRENT_OUTLOOK_SENDER = sender
+                data = CONNECTOR_APP.data if CONNECTOR_APP else load_data()
+                data["outlookPaired"] = True
+                data["outlookSenderEmail"] = sender
+                if web_url:
+                    data["webAppUrl"] = web_url
+                if isinstance(auto_start, bool):
+                    data["autoStartWindows"] = auto_start
+                    set_windows_autostart(auto_start)
+                elif not data.get("autoStartWindows") and not is_windows_autostart_enabled():
+                    data["autoStartWindows"] = True
+                    set_windows_autostart(True)
+                save_data(data)
+
+                if CONNECTOR_APP:
+                    CONNECTOR_APP.after(0, lambda s=sender, u=web_url: CONNECTOR_APP.apply_pairing_from_bridge(s, u))
+
+                log_event(f"[BRIDGE] Account Outlook collegato: {sender}")
+                self._send_cors(200)
+                self.wfile.write(json.dumps({
+                    "ok": True,
+                    "paired": True,
+                    "senderEmail": sender
+                }).encode("utf-8"))
+            except Exception as e:
+                self._send_cors(400)
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+        elif self.path.startswith("/show-pair"):
+            if CONNECTOR_APP:
+                CONNECTOR_APP.after(0, CONNECTOR_APP.show_pairing_window)
+            self._send_cors(200)
+            self.wfile.write(json.dumps({"ok": True}).encode("utf-8"))
+        elif self.path.startswith("/clear-local-data"):
+            try:
+                with DATA_LOCK:
+                    current = {}
+                    if os.path.exists(DATA_FILE):
+                        try:
+                            with open(DATA_FILE, "r", encoding="utf-8") as rf:
+                                current = json.load(rf)
+                        except Exception:
+                            current = {}
+                    current["orders"] = []
+                    current["dispatchedKeys"] = []
+                    with open(DATA_FILE, "w", encoding="utf-8") as wf:
+                        json.dump(current, wf, indent=2, ensure_ascii=False)
+                if CONNECTOR_APP:
+                    CONNECTOR_APP.after(0, CONNECTOR_APP.clear_local_data_from_bridge)
+                log_event("[BRIDGE] Cache locale dati_gestionale.json svuotata dal Gestionale Web.")
+                self._send_cors(200)
+                self.wfile.write(json.dumps({"ok": True, "ordersCount": 0}).encode("utf-8"))
+            except Exception as e:
+                self._send_cors(500)
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
         else:
             self._send_cors(404)
             self.wfile.write(b'{"error":"Not found"}')
@@ -1028,38 +1481,42 @@ class OutlookBridgeHandler(BaseHTTPRequestHandler):
         return
 
 
+class ThreadingHTTPServerV6(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
 def start_local_bridge():
+    server = None
     try:
         server = ThreadingHTTPServer((BRIDGE_HOST, BRIDGE_PORT), OutlookBridgeHandler)
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
-        log_event(f"Ponte Outlook locale attivo su http://{BRIDGE_HOST}:{BRIDGE_PORT}")
-        return server
+        log_event(f"Connettore Outlook locale attivo su http://{BRIDGE_HOST}:{BRIDGE_PORT} e http://localhost:{BRIDGE_PORT}")
     except Exception as e:
-        log_event(f"Ponte locale non avviato ({e})")
-        return None
+        log_event(f"Connettore Outlook IPv4 non avviato ({e})")
+
+    try:
+        server_v6 = ThreadingHTTPServerV6(("::1", BRIDGE_PORT), OutlookBridgeHandler)
+        t6 = threading.Thread(target=server_v6.serve_forever, daemon=True)
+        t6.start()
+    except Exception:
+        pass
+    return server
 
 
-class PCCDeskGUI(tk.Tk):
-    def __init__(self):
-        global GUI_INSTANCE
+class OutlookConnectorApp(tk.Tk):
+    """
+    Connettore Microsoft Outlook leggero e silenzioso:
+    - Chiede il collegamento ad Outlook solo al primo avvio (o con --setup)
+    - Rimane collegato nella System Tray di Windows e all'avvio del PC
+    - Apre direttamente il Gestionale Web completo senza finestre doppie
+    """
+    def __init__(self, force_pair=False, background_only=False):
+        global CONNECTOR_APP, CURRENT_OUTLOOK_SENDER
         super().__init__()
-        GUI_INSTANCE = self
-        self.title("PCC Desk - Gestionale & Motore Microsoft Outlook")
-        self.geometry("1180x760")
-        self.minsize(960, 620)
-        self.configure(bg="#f8fafc")
-
-        try:
-            style = ttk.Style(self)
-            style.theme_use("clam")
-            style.configure("TNotebook", background="#f8fafc", borderwidth=0)
-            style.configure("TNotebook.Tab", padding=[14, 7], font=("Segoe UI", 9, "bold"), background="#e2e8f0", foreground="#334155")
-            style.map("TNotebook.Tab", background=[("selected", "#ffffff")], foreground=[("selected", "#1d4ed8")])
-            style.configure("Treeview", rowheight=26, font=("Segoe UI", 9), background="#ffffff", fieldbackground="#ffffff")
-            style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"), background="#f1f5f9", foreground="#0f172a")
-        except Exception:
-            pass
+        CONNECTOR_APP = self
+        self.withdraw()
+        self.title("PCC Desk - Connettore Outlook")
 
         self.data = load_data()
         self.orders = self.data.get("orders", [])
@@ -1069,353 +1526,277 @@ class PCCDeskGUI(tk.Tk):
         self.active_year = self.data.get("activeYear", ACTIVE_YEAR)
         self.active_quarter = self.data.get("activeQuarter", ACTIVE_QUARTER)
         self.dispatched_keys = set(self.data.get("dispatchedKeys", []))
-        self.scheduler_enabled = tk.BooleanVar(value=not bool(self.data.get("testMode", DEFAULT_TEST_MODE)))
-        self.test_mode_enabled = tk.BooleanVar(value=bool(self.data.get("testMode", DEFAULT_TEST_MODE)))
-        self.sender_var = tk.StringVar(value=TARGET_OUTLOOK_SENDER)
-        self.test_recipient_var = tk.StringVar(value=self.data.get("testRecipientEmail", DEFAULT_TEST_RECIPIENT))
-        self.web_app_url_var = tk.StringVar(value=self.data.get("webAppUrl", WEB_APP_URL))
+        self.test_mode = bool(self.data.get("testMode", DEFAULT_TEST_MODE))
+        self.paired = bool(self.data.get("outlookPaired", False))
+        self.sender_email = str(
+            self.data.get("outlookSenderEmail") or TARGET_OUTLOOK_SENDER or ""
+        ).strip()
+        CURRENT_OUTLOOK_SENDER = self.sender_email
+        self.web_app_url = resolve_webapp_url(self.data.get("webAppUrl") or WEB_APP_URL or "")
+        self.background_only = background_only
+        self.pair_win = None
 
         self.bridge_server = start_local_bridge()
-        self.setup_ui()
-        self.refresh_table()
-        self.refresh_accounts_dropdown()
-        self.update_mode_banner()
+        self.tray = WindowsTrayIcon(self)
+        self.tray.start()
+
         threading.Thread(target=self.scheduler_loop, daemon=True).start()
-        if self.web_app_url_var.get().strip():
-            self.after(350, self.launch_identical_webapp)
 
-    def launch_identical_webapp(self):
-        url = self.web_app_url_var.get().strip()
-        if url:
-            self.data["webAppUrl"] = url
-            save_data(self.data)
+        if force_pair or not self.paired:
+            self.after(150, self.show_pairing_window)
+        elif not self.background_only and self.web_app_url:
+            self.after(250, self.open_webapp)
+
+    def open_webapp(self):
+        url = resolve_webapp_url(self.web_app_url or WEB_APP_URL or "")
+        if not url:
+            return
         ok, msg = open_desktop_webapp(url)
-        self.log_gui(f"Finestra Gestionale Completo: {msg}")
+        log_event(f"Apertura Gestionale PCC Desk: {msg}")
         if not ok:
-            messagebox.showwarning("URL Web App", msg)
+            messagebox.showwarning("URL Gestionale", msg)
 
-    def setup_ui(self):
-        header = tk.Frame(self, bg="#0f172a", height=64)
-        header.pack(fill=tk.X, side=tk.TOP)
+    def apply_pairing_from_bridge(self, sender, web_url=""):
+        global CURRENT_OUTLOOK_SENDER
+        self.sender_email = sender
+        CURRENT_OUTLOOK_SENDER = sender
+        self.paired = True
+        self.data["outlookPaired"] = True
+        self.data["outlookSenderEmail"] = sender
+        if web_url:
+            self.web_app_url = web_url
+            self.data["webAppUrl"] = web_url
+        if self.pair_win and self.pair_win.winfo_exists():
+            try:
+                self.pair_win.destroy()
+            except Exception:
+                pass
+            self.pair_win = None
+        if self.tray:
+            self.tray.update_tooltip()
 
-        mode_tag = ".EXE Windows" if IS_FROZEN_EXE else "Script Python"
+    def show_pairing_window(self):
+        if self.pair_win and self.pair_win.winfo_exists():
+            try:
+                self.pair_win.deiconify()
+                self.pair_win.lift()
+                self.pair_win.focus_force()
+            except Exception:
+                pass
+            return
+
+        dlg = tk.Toplevel(self)
+        self.pair_win = dlg
+        dlg.title("PCC Desk - Collega Microsoft Outlook")
+        dlg.configure(bg="#f8fafc")
+        dlg.resizable(True, True)
+        dlg.minsize(540, 430)
+
+        try:
+            dlg.lift()
+            dlg.focus_force()
+            dlg.attributes("-topmost", True)
+            dlg.after(220, lambda: dlg.attributes("-topmost", False))
+        except Exception:
+            pass
+
+        header = tk.Frame(dlg, bg="#0f172a", padx=20, pady=16)
+        header.pack(fill=tk.X)
         tk.Label(
             header,
-            text=f"PCC Desk // Motore Programma Outlook ({mode_tag})",
+            text="Collega Microsoft Outlook",
             font=("Segoe UI", 13, "bold"),
             fg="#ffffff",
             bg="#0f172a"
-        ).pack(side=tk.LEFT, padx=18, pady=15)
-
-        outlook_ok = "Outlook Desktop Pronto" if OUTLOOK_AVAILABLE else "pywin32 mancante"
-        self.status_lbl = tk.Label(
+        ).pack(anchor=tk.W)
+        tk.Label(
             header,
-            text=f"• {outlook_ok} | Ponte PC http://{BRIDGE_HOST}:{BRIDGE_PORT}",
-            font=("Segoe UI", 9, "bold"),
-            fg="#4ade80" if OUTLOOK_AVAILABLE else "#f87171",
+            text="Configurazione una tantum: poi Outlook resterà sempre collegato.",
+            font=("Segoe UI", 9),
+            fg="#93c5fd",
             bg="#0f172a"
-        )
-        self.status_lbl.pack(side=tk.RIGHT, padx=18)
+        ).pack(anchor=tk.W, pady=(2, 0))
 
-        webapp_bar = tk.Frame(self, bg="#1e293b", pady=8, padx=14)
-        webapp_bar.pack(fill=tk.X)
+        body = tk.Frame(dlg, bg="#f8fafc", padx=20, pady=16)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        accs = list_outlook_accounts()
+        status_text = (
+            f"Outlook rilevato ({len(accs)} account trovati)"
+            if (OUTLOOK_AVAILABLE and accs)
+            else ("Outlook COM pronto (apri Outlook o scrivi la tua email)" if OUTLOOK_AVAILABLE else "Libreria pywin32 non trovata")
+        )
+        status_fg = "#166534" if (OUTLOOK_AVAILABLE and accs) else ("#1d4ed8" if OUTLOOK_AVAILABLE else "#b91c1c")
+        status_bg = "#dcfce7" if (OUTLOOK_AVAILABLE and accs) else ("#eff6ff" if OUTLOOK_AVAILABLE else "#fee2e2")
+
+        status_lbl = tk.Label(
+            body,
+            text=status_text,
+            font=("Segoe UI", 9, "bold"),
+            fg=status_fg,
+            bg=status_bg,
+            padx=10,
+            pady=6,
+            anchor=tk.W
+        )
+        status_lbl.pack(fill=tk.X, pady=(0, 14))
+
+        tk.Label(
+            body,
+            text="Seleziona o inserisci l'email aziendale Outlook da collegare:",
+            font=("Segoe UI", 9, "bold"),
+            fg="#0f172a",
+            bg="#f8fafc"
+        ).pack(anchor=tk.W, pady=(0, 6))
+
+        initial_acc = self.sender_email or (accs[0] if accs else "")
+        acc_var = tk.StringVar(value=initial_acc)
+
+        acc_row = tk.Frame(body, bg="#f8fafc")
+        acc_row.pack(fill=tk.X, pady=(0, 14))
+        acc_combo = ttk.Combobox(acc_row, textvariable=acc_var, values=accs, font=("Consolas", 10))
+        acc_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+
+        def detect_now():
+            found = list_outlook_accounts()
+            acc_combo["values"] = found
+            if found:
+                if not acc_var.get().strip():
+                    acc_var.set(found[0])
+                status_lbl.configure(
+                    text=f"Outlook rilevato ({len(found)} account trovati)",
+                    fg="#166534",
+                    bg="#dcfce7"
+                )
+            else:
+                status_lbl.configure(
+                    text="Nessun account rilevato: apri Microsoft Outlook sul PC e riprova.",
+                    fg="#92400e",
+                    bg="#fef3c7"
+                )
+
         tk.Button(
-            webapp_bar,
-            text="Apri Finestra Gestionale PCC Desk (Grafica e Impostazioni Complete)",
-            command=self.launch_identical_webapp,
+            acc_row,
+            text="Rileva da Outlook",
+            command=detect_now,
+            bg="#ffffff",
+            fg="#1e293b",
+            font=("Segoe UI", 9, "bold"),
+            relief=tk.SOLID,
+            bd=1,
+            padx=10,
+            pady=4,
+            cursor="hand2"
+        ).pack(side=tk.RIGHT)
+
+        autostart_default = self.data.get("autoStartWindows", True)
+        autostart_var = tk.BooleanVar(value=bool(autostart_default))
+        tk.Checkbutton(
+            body,
+            text="Resta sempre collegato (avvia automaticamente con Windows)",
+            variable=autostart_var,
+            bg="#f8fafc",
+            fg="#1e293b",
+            activebackground="#f8fafc",
+            font=("Segoe UI", 9, "bold"),
+            cursor="hand2"
+        ).pack(anchor=tk.W, pady=(0, 8))
+
+        tk.Label(
+            body,
+            text="Dopo il collegamento il connettore resta invisibile nella barra di Windows\\nvicino all'orologio e puoi gestirlo con tasto destro in qualsiasi momento.",
+            font=("Segoe UI", 8),
+            fg="#64748b",
+            bg="#f8fafc",
+            justify=tk.LEFT
+        ).pack(anchor=tk.W, pady=(2, 16))
+
+        def connect_and_open():
+            global CURRENT_OUTLOOK_SENDER
+            chosen = extract_email_address(acc_var.get())
+            if not chosen or "@" not in chosen:
+                messagebox.showwarning(
+                    "Email richiesta",
+                    "Seleziona o inserisci l'indirizzo email del tuo account Microsoft Outlook."
+                )
+                return
+            self.sender_email = chosen
+            CURRENT_OUTLOOK_SENDER = chosen
+            self.paired = True
+            self.data["outlookPaired"] = True
+            self.data["outlookSenderEmail"] = chosen
+            self.data["autoStartWindows"] = bool(autostart_var.get())
+            if self.web_app_url:
+                self.data["webAppUrl"] = self.web_app_url
+            save_data(self.data)
+            set_windows_autostart(bool(autostart_var.get()))
+            if self.tray:
+                self.tray.update_tooltip()
+            log_event(f"Outlook collegato permanentemente con account: {chosen}")
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+            self.pair_win = None
+            if not self.background_only and self.web_app_url:
+                self.open_webapp()
+
+        def on_close_dialog():
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+            self.pair_win = None
+
+        dlg.protocol("WM_DELETE_WINDOW", on_close_dialog)
+
+        btn_row = tk.Frame(body, bg="#f8fafc")
+        btn_row.pack(fill=tk.X, side=tk.BOTTOM)
+        tk.Button(
+            btn_row,
+            text="Connetti Outlook e Apri PCC Desk",
+            command=connect_and_open,
             bg="#2563eb",
             fg="#ffffff",
             activebackground="#1d4ed8",
             activeforeground="#ffffff",
+            font=("Segoe UI", 10, "bold"),
             relief=tk.FLAT,
-            padx=12,
-            pady=5,
-            font=("Segoe UI", 9, "bold"),
+            padx=16,
+            pady=9,
             cursor="hand2"
-        ).pack(side=tk.LEFT)
-        tk.Label(webapp_bar, text="URL Gestionale:", font=("Segoe UI", 8, "bold"), bg="#1e293b", fg="#94a3b8").pack(side=tk.LEFT, padx=(14, 6))
-        tk.Entry(webapp_bar, textvariable=self.web_app_url_var, width=54, font=("Consolas", 8), bg="#0f172a", fg="#e2e8f0", insertbackground="#ffffff", relief=tk.FLAT).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ).pack(fill=tk.X)
 
-        self.mode_banner = tk.Frame(self, bg="#fef3c7", pady=6, padx=14)
-        self.mode_banner.pack(fill=tk.X)
-        self.mode_banner_lbl = tk.Label(
-            self.mode_banner,
-            text="",
-            font=("Segoe UI", 9, "bold"),
-            bg="#fef3c7",
-            fg="#92400e"
-        )
-        self.mode_banner_lbl.pack(side=tk.LEFT)
-        self.mode_check = tk.Checkbutton(
-            self.mode_banner,
-            text="Simulazione Dry-Run (blocca invii reali)",
-            variable=self.test_mode_enabled,
-            command=self.on_toggle_test_mode,
-            bg="#dcfce7",
-            fg="#166534",
-            font=("Segoe UI", 9, "bold")
-        )
-        self.mode_check.pack(side=tk.RIGHT)
-
-        sender_bar = tk.Frame(self, bg="#eff6ff", pady=8, padx=14)
-        sender_bar.pack(fill=tk.X)
-        tk.Label(sender_bar, text="Account Mittente Outlook:", font=("Segoe UI", 9, "bold"), bg="#eff6ff", fg="#1e3a8a").pack(side=tk.LEFT)
-        self.sender_combo = ttk.Combobox(sender_bar, textvariable=self.sender_var, width=30)
-        self.sender_combo.pack(side=tk.LEFT, padx=6)
-        tk.Button(sender_bar, text="Rileva Account", command=self.refresh_accounts_dropdown, bg="#ffffff", relief=tk.SOLID, bd=1).pack(side=tk.LEFT, padx=4)
-        tk.Label(sender_bar, text="Email Test:", font=("Segoe UI", 9, "bold"), bg="#eff6ff", fg="#1e3a8a").pack(side=tk.LEFT, padx=(12, 4))
-        tk.Entry(sender_bar, textvariable=self.test_recipient_var, width=28, font=("Consolas", 9)).pack(side=tk.LEFT, padx=4)
-        tk.Checkbutton(sender_bar, text="Scheduler 30s Attivo", variable=self.scheduler_enabled, bg="#eff6ff", font=("Segoe UI", 9)).pack(side=tk.RIGHT)
-
-        self.notebook = ttk.Notebook(self)
-        self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
-
-        self.tab_orders = tk.Frame(self.notebook, bg="#f8fafc")
-        self.tab_templates = tk.Frame(self.notebook, bg="#f8fafc")
-        self.tab_automation = tk.Frame(self.notebook, bg="#f8fafc")
-
-        self.notebook.add(self.tab_orders, text=" Ordini (Locale) ")
-        self.notebook.add(self.tab_templates, text=" Modelli & Segnalibri ")
-        self.notebook.add(self.tab_automation, text=" Motore Outlook, Scheduler & Diagnostica ")
-
-        self.build_orders_tab()
-        self.build_templates_tab()
-        self.build_automation_tab()
-
-    def update_mode_banner(self):
-        if self.test_mode_enabled.get():
-            self.mode_banner.configure(bg="#fef3c7")
-            self.mode_banner_lbl.configure(
-                bg="#fef3c7",
-                fg="#92400e",
-                text="MODALITÀ SIMULAZIONE (DRY-RUN): Nessuna email reale inviata e nessuno stato modificato."
-            )
-            self.mode_check.configure(bg="#fef3c7", fg="#92400e", activebackground="#fef3c7")
-        else:
-            self.mode_banner.configure(bg="#dcfce7")
-            self.mode_banner_lbl.configure(
-                bg="#dcfce7",
-                fg="#166534",
-                text="MODALITÀ OPERATIVA NORMALE: Outlook Desktop e Ponte PC pronti per bozze e invii reali."
-            )
-            self.mode_check.configure(bg="#dcfce7", fg="#166534", activebackground="#dcfce7")
-
-    def on_toggle_test_mode(self):
-        self.update_mode_banner()
-        self.data["testMode"] = bool(self.test_mode_enabled.get())
-        self.data["testRecipientEmail"] = self.test_recipient_var.get().strip()
-        save_data(self.data)
-        self.log_gui(f"Cambio modalità -> {'TEST SICURO (Dry-Run)' if self.test_mode_enabled.get() else 'PRODUZIONE'}")
-
-    def refresh_accounts_dropdown(self):
-        accs = list_outlook_accounts()
-        if accs:
-            self.sender_combo["values"] = accs
-            if not self.sender_var.get().strip():
-                self.sender_var.set(accs[0])
-            self.log_gui(f"Account Outlook rilevati ({len(accs)}): {', '.join(accs)}")
-        else:
-            self.log_gui("Nessun account Outlook rilevato (Outlook non aperto o pywin32 non presente).")
-
-    def build_orders_tab(self):
-        toolbar = tk.Frame(self.tab_orders, bg="#f8fafc", pady=8)
-        toolbar.pack(fill=tk.X, padx=10)
-
-        tk.Button(toolbar, text="Invia Mail Singola (Outlook)", bg="#16a34a", fg="white", font=("Segoe UI", 9, "bold"), command=self.send_quick_dialog).pack(side=tk.LEFT, padx=4)
-        tk.Button(toolbar, text="Segna Attivazione Adesso", command=self.mark_activation_selected).pack(side=tk.LEFT, padx=4)
-        tk.Button(toolbar, text="Ricarica dati_gestionale.json", command=self.reload_from_disk).pack(side=tk.RIGHT, padx=4)
-
-        columns = ("id", "comune", "anni", "scadenze", "materiale", "step_prec", "attivazione", "stato")
-        self.tree = ttk.Treeview(self.tab_orders, columns=columns, show="headings")
-        for col, txt, w in [
-            ("id", "ID", 90),
-            ("comune", "Ente / Comune", 190),
-            ("anni", "Anni Allineare", 110),
-            ("scadenze", "Scadenze", 110),
-            ("materiale", "Materiale (4 Voci)", 260),
-            ("step_prec", "Step Prec.", 80),
-            ("attivazione", "Attivazione", 130),
-            ("stato", "Stato", 130),
-        ]:
-            self.tree.heading(col, text=txt)
-            self.tree.column(col, width=w)
-        self.tree.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
-
-    def refresh_table(self):
-        for item in self.tree.get_children():
-            self.tree.delete(item)
-        for o in sorted(self.orders, key=lambda x: clean_comune_name(x.get("nomeComune", "")).lower()):
-            mat = o.get("materiale") or {}
-            mat_text = f"NP:{mat.get('nonPagate','-')} | 003:{mat.get('flusso003','-')} | Pwd:{mat.get('passwordRicevuta','-')} | Exp:{mat.get('exportRicevuto','-')}"
-            self.tree.insert("", tk.END, values=(
-                o.get("id"),
-                clean_comune_name(o.get("nomeComune", "")),
-                o.get("anniAllineare", "-"),
-                o.get("anniScadenze", "-"),
-                mat_text,
-                o.get("fattoStepPrecedente", "No"),
-                o.get("dataOraAttivazione") or "-",
-                o.get("stato", "-")
-            ))
-
-    def mark_activation_selected(self):
-        sel = self.tree.selection()
-        if not sel:
-            return
-        now_str = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
-        for item in sel:
-            oid = self.tree.item(item, "values")[0]
-            for o in self.orders:
-                if o.get("id") == oid:
-                    o["dataOraAttivazione"] = now_str
-        self.data["orders"] = self.orders
-        save_data(self.data)
-        self.refresh_table()
-
-    def build_templates_tab(self):
-        panel = tk.Frame(self.tab_templates, bg="#f8fafc", padx=12, pady=12)
-        panel.pack(fill=tk.BOTH, expand=True)
-        top_bar = tk.Frame(panel, bg="#f8fafc")
-        top_bar.pack(fill=tk.X, pady=4)
-        tk.Label(top_bar, text="Modello:", font=("Segoe UI", 10, "bold"), bg="#f8fafc").pack(side=tk.LEFT)
-        self.tpl_var = tk.StringVar()
-        names = [t.get("nome", "") for t in self.templates]
-        if names:
-            self.tpl_var.set(names[0])
-        cb = ttk.Combobox(top_bar, textvariable=self.tpl_var, values=names, width=48)
-        cb.pack(side=tk.LEFT, padx=8)
-        cb.bind("<<ComboboxSelected>>", self.on_tpl_selected)
-        tk.Button(top_bar, text="Salva Modello", bg="#2563eb", fg="white", command=self.save_current_template).pack(side=tk.LEFT, padx=4)
-
-        tk.Label(panel, text="Oggetto:", font=("Segoe UI", 9, "bold"), bg="#f8fafc").pack(anchor=tk.W, pady=(8, 2))
-        self.subject_entry = tk.Entry(panel, font=("Segoe UI", 10))
-        self.subject_entry.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(panel, text="Corpo (supporta {{richiesta_materiale_avvio}}, {{richiesta_materiale_mancante}}, {{data_non_pagate}}, {{periodo_003}}):", font=("Segoe UI", 9, "bold"), bg="#f8fafc").pack(anchor=tk.W)
-        self.body_text = tk.Text(panel, font=("Arial", 10), wrap=tk.WORD)
-        self.body_text.pack(fill=tk.BOTH, expand=True)
-        self.on_tpl_selected(None)
-
-    def on_tpl_selected(self, _):
-        name = self.tpl_var.get()
-        for t in self.templates:
-            if t.get("nome") == name:
-                self.subject_entry.delete(0, tk.END)
-                self.subject_entry.insert(0, t.get("oggetto", ""))
-                self.body_text.delete("1.0", tk.END)
-                self.body_text.insert(tk.END, t.get("corpo", ""))
-                break
-
-    def save_current_template(self):
-        name = self.tpl_var.get()
-        for t in self.templates:
-            if t.get("nome") == name:
-                t["oggetto"] = self.subject_entry.get()
-                t["corpo"] = self.body_text.get("1.0", tk.END).strip()
-                t["dataModifica"] = datetime.date.today().isoformat()
-                save_data(self.data)
-                messagebox.showinfo("Salvato", "Modello aggiornato!")
-                return
-
-    def build_automation_tab(self):
-        panel = tk.Frame(self.tab_automation, bg="#f8fafc", padx=14, pady=14)
-        panel.pack(fill=tk.BOTH, expand=True)
-        tk.Label(panel, text="Regole Massivo, Simulazione Test & Diagnostica Outlook (tutti i Comuni)", font=("Segoe UI", 11, "bold"), bg="#f8fafc").pack(anchor=tk.W)
-
-        test_btns = tk.Frame(panel, bg="#f8fafc", pady=6)
-        test_btns.pack(fill=tk.X)
-        tk.Button(test_btns, text="1. Diagnostica Sistema & Outlook", bg="#0f172a", fg="white", font=("Segoe UI", 9, "bold"), padx=10, pady=5, command=self.run_diagnostics).pack(side=tk.LEFT, padx=4)
-        tk.Button(test_btns, text="2. Simula Regole (Dry-Run senza inviare)", bg="#d97706", fg="white", font=("Segoe UI", 9, "bold"), padx=10, pady=5, command=lambda: self.execute_all_rules(mode="draft", ignore_schedule=True, dry_run=True)).pack(side=tk.LEFT, padx=4)
-        tk.Button(test_btns, text="3. Invia 1 Mail di Prova (solo Email Test)", bg="#7c3aed", fg="white", font=("Segoe UI", 9, "bold"), padx=10, pady=5, command=self.send_single_test_email).pack(side=tk.LEFT, padx=4)
-
-        btns = tk.Frame(panel, bg="#f8fafc", pady=4)
-        btns.pack(fill=tk.X)
-        tk.Button(btns, text="Esegui Regole Adesso (Crea Bozze in Outlook)", bg="#2563eb", fg="white", font=("Segoe UI", 9, "bold"), padx=10, pady=5, command=lambda: self.execute_all_rules(mode="draft", ignore_schedule=True)).pack(side=tk.LEFT, padx=4)
-        tk.Button(btns, text="Esegui Regole Adesso (Invia con Outlook)", bg="#059669", fg="white", font=("Segoe UI", 9, "bold"), padx=10, pady=5, command=lambda: self.execute_all_rules(mode="send", ignore_schedule=True)).pack(side=tk.LEFT, padx=4)
-
-        self.log_text = tk.Text(panel, font=("Consolas", 9), bg="#0f172a", fg="#38bdf8", height=18)
-        self.log_text.pack(fill=tk.BOTH, expand=True, pady=8)
-        self.log_gui(f"Avvio in cartella: {APP_DIR}")
-        self.log_gui(f"Caricati {len(self.orders)} Comuni, {len(self.templates)} modelli e {len(self.rules)} regole di automazione.")
-        if self.test_mode_enabled.get():
-            self.log_gui("Modalità Simulazione (Dry-Run) attiva: nessun invio reale verso Outlook.")
-        else:
-            self.log_gui("Modalità Operativa Normale attiva: pronto a inviare/creare bozze con Outlook Desktop.")
-
-    def log_gui(self, message):
-        ts = datetime.datetime.now().strftime("%H:%M:%S")
         try:
-            self.log_text.insert(tk.END, f"[{ts}] {message}\\n")
-            self.log_text.see(tk.END)
+            dlg.update_idletasks()
+            w = max(560, dlg.winfo_reqwidth() + 24)
+            h = max(440, dlg.winfo_reqheight() + 20)
+            sw = dlg.winfo_screenwidth()
+            sh = dlg.winfo_screenheight()
+            x = max(0, (sw - w) // 2)
+            y = max(0, (sh - h) // 2)
+            dlg.geometry(f"{w}x{h}+{x}+{y}")
         except Exception:
-            pass
-        log_event(message)
+            dlg.geometry("580x460")
 
-    def run_diagnostics(self):
-        self.log_gui("=== AVVIO DIAGNOSTICA PCC DESK ===")
-        self.log_gui(f"Modalità eseguibile: {'COMPILATO .EXE' if IS_FROZEN_EXE else 'Script Python'} | Cartella: {APP_DIR}")
-        self.log_gui(f"Database locale: {DATA_FILE} ({'Presente' if os.path.exists(DATA_FILE) else 'Mancante'})")
-        self.log_gui(f"Periodo attivo: {self.active_year or 'Tutti'} / {self.active_quarter or 'Tutti'}")
-        self.log_gui(f"Ponte HTTP locale: {'ATTIVO su http://' + BRIDGE_HOST + ':' + str(BRIDGE_PORT) if self.bridge_server else 'NON ATTIVO'}")
-        accs = list_outlook_accounts() if OUTLOOK_AVAILABLE else []
-        self.log_gui(f"pywin32 / Outlook COM: {'Disponibile' if OUTLOOK_AVAILABLE else 'NON INSTALLATO'}")
-        if accs:
-            self.log_gui(f"Account configurati in Outlook: {', '.join(accs)}")
-            chosen = self.sender_var.get().strip().lower()
-            if chosen:
-                matched = any(a.lower() == chosen for a in accs)
-                self.log_gui(f"Verifica mittente '{chosen}': {'OK - Trovato in Outlook' if matched else 'ATTENZIONE - Non trovato tra gli account Outlook'}")
-        elif OUTLOOK_AVAILABLE:
-            self.log_gui("ATTENZIONE: Nessun account rilevato. Assicurati che Microsoft Outlook Desktop sia aperto.")
-        sim_count = self.execute_all_rules(mode="draft", ignore_schedule=True, silent=True, dry_run=True)
-        self.log_gui(f"=== FINE DIAGNOSTICA ({sim_count} corrispondenze simulate) ===")
-        messagebox.showinfo(
-            "Diagnostica Completata",
-            f"Controllo completato.\\nAccount Outlook trovati: {len(accs)}\\nCorrispondenze simulate: {sim_count}\\nDettagli completi nel log in basso."
-        )
+    def toggle_autostart_from_tray(self):
+        next_val = not is_windows_autostart_enabled()
+        ok, msg = set_windows_autostart(next_val)
+        if ok:
+            self.data["autoStartWindows"] = next_val
+            save_data(self.data)
+            log_event(f"Avvio automatico Windows: {'ATTIVATO' if next_val else 'DISATTIVATO'}")
+        else:
+            messagebox.showerror("Avvio Automatico", msg)
 
-    def send_single_test_email(self):
-        test_to = self.test_recipient_var.get().strip()
-        if not test_to or "@" not in test_to:
-            messagebox.showwarning("Email Test mancante", "Inserisci prima un indirizzo valido nel campo 'Email Test' in alto.")
-            return
-        if not OUTLOOK_AVAILABLE:
-            messagebox.showerror("Outlook non disponibile", "Microsoft Outlook / pywin32 non è disponibile su questo PC.")
-            return
-        sel = self.tree.selection()
-        order = None
-        if sel:
-            oid = self.tree.item(sel[0], "values")[0]
-            order = next((o for o in self.orders if o.get("id") == oid), None)
-        if not order and self.orders:
-            order = self.orders[0]
-        if not order:
-            messagebox.showwarning("Nessun ordine", "Nessun Comune disponibile per generare la mail di test.")
-            return
-        tpl = self.templates[0] if self.templates else None
-        if not tpl:
-            messagebox.showwarning("Nessun modello", "Nessun modello email disponibile.")
-            return
-        subj = "[TEST PCC DESK] " + replace_placeholders(tpl.get("oggetto", ""), order, self.placeholders, as_html=False)
-        body = replace_placeholders(tpl.get("corpo", ""), order, self.placeholders, as_html=False)
-        raw_html = tpl.get("corpoHtml")
-        bhtml = replace_placeholders(raw_html, order, self.placeholders, as_html=True) if raw_html else None
-        sender = self.sender_var.get().strip() or TARGET_OUTLOOK_SENDER
-        try:
-            status_msg, used_acc = send_via_outlook(test_to, subj, body, mode="display", sender_email=sender, body_html=bhtml)
-            self.log_gui(f"[TEST SINGOLO] Aperta in Outlook per {test_to} (ente esempio: {clean_comune_name(order.get('nomeComune'))}) -> {status_msg} ({used_acc or 'predefinito'})")
-            messagebox.showinfo("Test Pronto in Outlook", f"Mail di prova aperta in Outlook verso:\\n{test_to}\\n\\nControlla formattazione, date e account mittente prima di inviare.")
-        except Exception as e:
-            self.log_gui(f"ERRORE TEST SINGOLO: {e}")
-            messagebox.showerror("Errore Outlook", str(e))
+    def scheduler_loop(self):
+        while True:
+            time.sleep(30)
+            if not self.test_mode and OUTLOOK_AVAILABLE and self.rules and self.orders:
+                self.execute_scheduled_rules()
 
-    def execute_all_rules(self, mode=None, ignore_schedule=False, silent=False, dry_run=False):
-        effective_dry_run = dry_run or bool(self.test_mode_enabled.get())
-        if not effective_dry_run and not OUTLOOK_AVAILABLE:
-            if not silent:
-                messagebox.showerror("Outlook non disponibile", "Installa pywin32 su Windows: pip install pywin32")
-            return 0
-
-        sender = self.sender_var.get().strip() or TARGET_OUTLOOK_SENDER
+    def execute_scheduled_rules(self):
+        sender = self.sender_email or TARGET_OUTLOOK_SENDER
         count = 0
         for rule in self.rules:
             if not rule.get("attiva"):
@@ -1423,14 +1804,13 @@ class PCCDeskGUI(tk.Tk):
             tpl = next((t for t in self.templates if t.get("id") == rule.get("templateId")), None)
             if not tpl:
                 continue
-
-            rule_mode = mode or ("send" if rule.get("modalitaInvioM365") == "send" else "draft")
+            rule_mode = "send" if rule.get("modalitaInvioM365") == "send" else "draft"
             for o in self.orders:
                 ok, reason = evaluate_rule_for_order(
                     rule,
                     o,
                     self.dispatched_keys,
-                    ignore_schedule=ignore_schedule,
+                    ignore_schedule=False,
                     active_year=self.active_year,
                     active_quarter=self.active_quarter,
                 )
@@ -1440,11 +1820,6 @@ class PCCDeskGUI(tk.Tk):
                 if not target_email:
                     continue
                 subj = replace_placeholders(tpl.get("oggetto", ""), o, self.placeholders, as_html=False)
-                if effective_dry_run:
-                    self.log_gui(f"[SIMULAZIONE TEST] Regola '{rule.get('nome')}' -> {clean_comune_name(o.get('nomeComune'))} ({target_email}) | Oggetto: {subj} | Motivo: {reason}")
-                    count += 1
-                    continue
-
                 body = replace_placeholders(tpl.get("corpo", ""), o, self.placeholders, as_html=False)
                 raw_html = tpl.get("corpoHtml")
                 body_html = replace_placeholders(raw_html, o, self.placeholders, as_html=True) if raw_html else None
@@ -1454,121 +1829,57 @@ class PCCDeskGUI(tk.Tk):
                     today_iso = now_dt.strftime("%Y-%m-%d")
                     key = f"{rule.get('id')}::{o.get('id')}::{today_iso}" if rule.get("tipoTrigger") == "ricorrente_settimanale" else f"{rule.get('id')}::{o.get('id')}"
                     self.dispatched_keys.add(key)
-                    now_it = now_dt.strftime("%d/%m/%Y %H:%M")
-                    now_iso = now_dt.isoformat()
-                    o["ultimoInvio"] = now_iso
-                    is_avvio = (
-                        rule.get("sequenzaStep") == 1
-                        or rule.get("condizioneMateriale") == "attivazione_da_inviare"
-                        or tpl.get("categoria") == "Avvio"
-                    )
-                    if is_avvio:
-                        if not str(o.get("dataOraAttivazione") or "").strip():
-                            o["dataOraAttivazione"] = now_it
-                        o["stepSequenzaCompletato"] = max(int(o.get("stepSequenzaCompletato") or 0), 1)
-                        if o.get("stato") == "In attesa materiale":
-                            o["stato"] = "Servizio attivo"
-                    else:
-                        o["ultimoSollecitoAt"] = now_iso
-                        if rule.get("sequenzaStep"):
-                            o["stepSequenzaCompletato"] = max(int(o.get("stepSequenzaCompletato") or 0), int(rule.get("sequenzaStep")))
-                    self.log_gui(f"[{rule.get('nome')}] {clean_comune_name(o.get('nomeComune'))} -> {status_msg} ({reason})")
+                    o["ultimoInvio"] = now_dt.isoformat()
+                    log_event(f"[SCHEDULER] {clean_comune_name(o.get('nomeComune'))} -> {status_msg} ({reason})")
                     count += 1
                 except Exception as e:
-                    self.log_gui(f"ERRORE {clean_comune_name(o.get('nomeComune'))}: {e}")
-
-        if not effective_dry_run and count > 0:
+                    log_event(f"[SCHEDULER ERRORE] {clean_comune_name(o.get('nomeComune'))}: {e}")
+        if count > 0:
             self.data["orders"] = self.orders
             self.data["dispatchedKeys"] = list(self.dispatched_keys)
             save_data(self.data)
-            self.after(0, self.refresh_table)
 
-        if not silent:
-            if effective_dry_run:
-                messagebox.showinfo("Simulazione Test Completata", f"Simulate {count} email (Modalità Test attiva: nessun invio reale eseguito).")
-            else:
-                messagebox.showinfo("Automazione Completata", f"Elaborate {count} email tramite Microsoft Outlook Desktop.")
-        return count
+    def clear_local_data_from_bridge(self):
+        self.orders = []
+        self.dispatched_keys = set()
+        self.data["orders"] = []
+        self.data["dispatchedKeys"] = []
+        log_event("Cache offline locale svuotata su richiesta del Gestionale Web.")
 
-    def scheduler_loop(self):
-        while True:
-            time.sleep(30)
-            if self.scheduler_enabled.get() and not self.test_mode_enabled.get() and OUTLOOK_AVAILABLE:
-                self.execute_all_rules(mode=None, ignore_schedule=False, silent=True)
-
-    def send_quick_dialog(self):
-        sel = self.tree.selection()
-        if not sel:
-            messagebox.showinfo("Seleziona", "Seleziona un Comune dalla tabella.")
-            return
-        oid = self.tree.item(sel[0], "values")[0]
-        order = next((o for o in self.orders if o.get("id") == oid), None)
-        if not order:
-            return
-        dlg = tk.Toplevel(self)
-        dlg.title(f"Invia via Programma Outlook - {clean_comune_name(order.get('nomeComune'))}")
-        dlg.geometry("540x360")
-        dlg.transient(self)
-        dlg.lift()
-        dlg.focus_force()
+    def quit_app(self):
+        if self.tray:
+            self.tray.stop()
         try:
-            dlg.attributes("-topmost", True)
-            dlg.after(150, lambda: dlg.attributes("-topmost", False))
+            self.destroy()
         except Exception:
             pass
-        email_str = "; ".join(order.get("emails") or [])
-        tk.Label(dlg, text=f"Destinatario reale: {email_str}", font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=15, pady=(10, 2))
-        if self.test_mode_enabled.get():
-            tk.Label(dlg, text=f"MODALITÀ TEST ATTIVA: verrà usato '{self.test_recipient_var.get().strip() or 'NESSUNA EMAIL TEST'}'", font=("Segoe UI", 8, "bold"), fg="#b45309").pack(anchor=tk.W, padx=15, pady=(0, 6))
-        tpl_choice = ttk.Combobox(dlg, values=[t.get("nome", "") for t in self.templates], width=50)
-        if self.templates:
-            tpl_choice.set(self.templates[0].get("nome", ""))
-        tpl_choice.pack(padx=15, pady=6, fill=tk.X)
-        mode_var = tk.StringVar(value="display")
-        for val, lbl in [("display", "Apri finestra composizione in Outlook"), ("draft", "Salva in Bozze di Outlook"), ("send", "Invia subito con Outlook")]:
-            tk.Radiobutton(dlg, text=lbl, variable=mode_var, value=val).pack(anchor=tk.W, padx=20, pady=2)
-
-        def go():
-            chosen = next((t for t in self.templates if t.get("nome") == tpl_choice.get()), None)
-            if not chosen:
-                return
-            dest = self.test_recipient_var.get().strip() if self.test_mode_enabled.get() else email_str
-            if self.test_mode_enabled.get() and (not dest or "@" not in dest):
-                messagebox.showwarning("Email Test mancante", "Con Modalità Test attiva, imposta prima un indirizzo valido in 'Email Test'.")
-                return
-            subj = replace_placeholders(chosen.get("oggetto", ""), order, self.placeholders, as_html=False)
-            if self.test_mode_enabled.get():
-                subj = "[TEST] " + subj
-            body = replace_placeholders(chosen.get("corpo", ""), order, self.placeholders, as_html=False)
-            raw_html = chosen.get("corpoHtml")
-            bhtml = replace_placeholders(raw_html, order, self.placeholders, as_html=True) if raw_html else None
-            res, _ = send_via_outlook(dest, subj, body, mode=mode_var.get(), sender_email=self.sender_var.get(), body_html=bhtml)
-            messagebox.showinfo("Fatto", f"{res} -> {dest}")
-            dlg.destroy()
-
-        tk.Button(dlg, text="Esegui su Outlook", bg="#2563eb", fg="white", font=("Segoe UI", 10, "bold"), command=go).pack(pady=16)
-
-    def reload_from_disk(self):
-        self.data = load_data()
-        self.orders = self.data.get("orders", [])
-        self.templates = self.data.get("templates", [])
-        self.rules = self.data.get("rules", [])
-        self.placeholders = self.data.get("placeholders", DEFAULT_PLACEHOLDERS)
-        self.active_year = self.data.get("activeYear", ACTIVE_YEAR)
-        self.active_quarter = self.data.get("activeQuarter", ACTIVE_QUARTER)
-        self.dispatched_keys = set(self.data.get("dispatchedKeys", []))
-        self.web_app_url_var.set(self.data.get("webAppUrl", WEB_APP_URL))
-        self.test_mode_enabled.set(bool(self.data.get("testMode", DEFAULT_TEST_MODE)))
-        self.test_recipient_var.set(self.data.get("testRecipientEmail", DEFAULT_TEST_RECIPIENT))
-        self.update_mode_banner()
-        self.refresh_table()
-        messagebox.showinfo("Ricaricato", "File dati_gestionale.json sincronizzato!")
+        os._exit(0)
 
 
 if __name__ == "__main__":
     try:
+        args_lower = [a.lower() for a in sys.argv[1:]]
+        force_pair = ("--setup" in args_lower) or ("--pair" in args_lower)
+        background_only = ("--background" in args_lower) or ("--autostart" in args_lower)
+
+        existing_health = probe_existing_bridge(timeout=0.6)
+        if existing_health and existing_health.get("ok"):
+            if force_pair:
+                notify_existing_bridge_show_pair()
+            elif not background_only:
+                local_cfg = load_data()
+                target_url = resolve_webapp_url(
+                    existing_health.get("webAppUrl")
+                    or local_cfg.get("webAppUrl")
+                    or WEB_APP_URL
+                    or ""
+                )
+                if target_url:
+                    open_desktop_webapp(target_url)
+            sys.exit(0)
+
         init_environment()
-        app = PCCDeskGUI()
+        app = OutlookConnectorApp(force_pair=force_pair, background_only=background_only)
         app.mainloop()
     except Exception as exc:
         import traceback
@@ -1582,8 +1893,8 @@ if __name__ == "__main__":
             import ctypes
             ctypes.windll.user32.MessageBoxW(
                 0,
-                f"Errore avvio PCC Desk:\\n{exc}\\n\\nDettagli salvati in errore_avvio.log",
-                "Errore PCC Desk",
+                f"Errore avvio Connettore Outlook PCC Desk:\\n{exc}\\n\\nDettagli salvati in errore_avvio.log",
+                "Errore Connettore Outlook",
                 0x10
             )
         except Exception:
@@ -1627,10 +1938,10 @@ export const generateExeBuilderBat = (): string => {
   return toWindowsCrlf(`@echo off
 setlocal EnableDelayedExpansion
 pushd "%~dp0"
-title PCC Desk - Compilatore Eseguibile Windows (.EXE)
+title PCC Desk - Compilatore Connettore Outlook (.EXE)
 
 echo ==============================================================================
-echo  PCC Desk: Creazione Eseguibile Standalone Windows (PCCDesk_Outlook.exe)
+echo  PCC Desk: Creazione Connettore Silenzioso Outlook (PCCDesk_Outlook.exe)
 echo  Developed by Andrea Piredda
 echo ==============================================================================
 echo Cartella corrente: %CD%
@@ -1690,8 +2001,12 @@ if errorlevel 1 (
 )
 echo.
 
-echo [3/4] Compilazione eseguibile PCCDesk_Outlook.exe in corso (attendere)...
-"%PY_EXE%" -m PyInstaller --noconfirm --clean --onefile --windowed --name "PCCDesk_Outlook" --hidden-import=win32com --hidden-import=win32com.client --hidden-import=pythoncom --hidden-import=pywintypes --hidden-import=win32timezone --collect-all win32com outlook_gestionale_app.py
+echo [3/4] Compilazione connettore PCCDesk_Outlook.exe in corso (attendere)...
+set "WEBAPP_DATA_ARG="
+if exist "webapp\\index.html" (
+    set "WEBAPP_DATA_ARG=--add-data webapp;webapp"
+)
+"%PY_EXE%" -m PyInstaller --noconfirm --clean --onefile --windowed --name "PCCDesk_Outlook" %WEBAPP_DATA_ARG% --hidden-import=win32com --hidden-import=win32com.client --hidden-import=pythoncom --hidden-import=pywintypes --hidden-import=win32timezone --hidden-import=win32gui --hidden-import=win32con --hidden-import=win32api --collect-all win32com outlook_gestionale_app.py
 if errorlevel 1 (
     echo.
     echo [ERRORE] Compilazione PyInstaller fallita. Controlla i messaggi sopra.
@@ -1702,19 +2017,22 @@ if errorlevel 1 (
 )
 echo.
 
-echo [4/4] Copia configurazione dati_gestionale.json nella cartella dist...
+echo [4/4] Copia configurazione e app web locale nella cartella dist...
 if exist "dati_gestionale.json" (
     copy /Y "dati_gestionale.json" "dist\\dati_gestionale.json" >nul
+)
+if exist "webapp\\index.html" (
+    xcopy /E /I /Y "webapp" "dist\\webapp" >nul
 )
 
 echo ==============================================================================
 echo  COMPLETATO CON SUCCESSO!
 echo ==============================================================================
-echo L'eseguibile pronto si trova in:
+echo Il Connettore Outlook + App Locale pronto si trova in:
 echo   %CD%\\dist\\PCCDesk_Outlook.exe
 echo.
-echo Assicurati che Microsoft Outlook Desktop sia aperto, poi avvia:
-echo   dist\\PCCDesk_Outlook.exe
+echo Al primo avvio ti chiedera di collegare il tuo account Outlook una sola volta.
+echo Poi aprira direttamente PCC Desk in locale (http://127.0.0.1:5678).
 echo.
 if exist "dist" start "" explorer "dist"
 pause
@@ -1727,10 +2045,10 @@ export const generateBatRunner = (): string => {
   return toWindowsCrlf(`@echo off
 setlocal EnableDelayedExpansion
 pushd "%~dp0"
-title PCC Desk - Automazione Programma Outlook Windows
+title PCC Desk - Connettore Microsoft Outlook
 
 echo ==============================================================================
-echo  PCC Desk: Avvio Scheduler & Ponte Outlook Desktop (Windows)
+echo  PCC Desk: Connettore Microsoft Outlook Desktop (Windows)
 echo  Developed by Andrea Piredda
 echo ==============================================================================
 echo Cartella corrente: %CD%
@@ -1762,7 +2080,7 @@ if errorlevel 1 (
     echo [AVVISO] Impossibile verificare/installare pywin32 tramite pip.
 )
 
-echo [2/2] Avvio finestra PCC Desk + Ponte locale Outlook (http://127.0.0.1:5678)...
+echo [2/2] Avvio Connettore Silenzioso Outlook (http://127.0.0.1:5678)...
 "%PY_EXE%" outlook_gestionale_app.py
 if errorlevel 1 (
     echo.
@@ -1776,7 +2094,7 @@ exit /b 0
 };
 
 export const generateRequirementsTxt = (): string => {
-  return toWindowsCrlf(`# Dipendenze per PCC Desk Windows Outlook Desktop Automation & Build EXE
+  return toWindowsCrlf(`# Dipendenze per PCC Desk Windows Outlook Desktop Connector & Build EXE
 pywin32>=306
 pyinstaller>=6.0
 `);
@@ -1784,31 +2102,33 @@ pyinstaller>=6.0
 
 export const generateReadmeTxt = (): string => {
   return toWindowsCrlf(`================================================================================
-PCC Desk - ESEGUIBILE WINDOWS (.EXE) PER MICROSOFT OUTLOOK DESKTOP
+PCC Desk - APP LOCALE & CONNETTORE SILENZIOSO MICROSOFT OUTLOOK (.EXE WINDOWS)
 Developed by Andrea Piredda
 ================================================================================
 
-1. ESTRAZIONE & CREAZIONE DELL'ESEGUIBILE (.EXE) SU WINDOWS:
-   - Se hai scaricato "PCCDesk_Windows_Pack.zip", fai clic destro -> "Estrai tutto..."
-     in una cartella del tuo PC (es. Desktop\\PCCDesk).
-   - NON avviare i file .bat dall'interno del file ZIP senza prima averlo estratto!
-   - Nella cartella estratta fai doppio clic su "crea_eseguibile_exe.bat".
-   - Lo script rileva automaticamente Python (o ti propone di installarlo con winget),
-     installa pywin32 + pyinstaller e crea dentro "dist":
-       dist\\PCCDesk_Outlook.exe  (insieme a dist\\dati_gestionale.json)
+1. ESTRAZIONE SU WINDOWS:
+   - Fai clic destro su "PCCDesk_Locale_Windows.zip" (o "PCCDesk_Windows_Pack.zip")
+     -> "Estrai tutto..." in una cartella del tuo PC (es. Documenti\\PCCDesk).
 
-2. AVVIO E UTILIZZO NORMALE CON MICROSOFT OUTLOOK:
-   - Apri Microsoft Outlook Desktop sul tuo PC Windows.
-   - Avvia "dist\\PCCDesk_Outlook.exe".
-   - All'avvio il programma:
-     * Apre automaticamente la finestra desktop di PCC Desk con la STESSA GRAFICA
-       e tutte le impostazioni (Ordini, Regole, Modelli, Drive, Cloud) collegata
-       al tuo PC tramite il Ponte Locale http://127.0.0.1:5678.
-     * Avvia in parallelo il Motore Outlook + Scheduler 30s in MODALITA OPERATIVA
-       NORMALE, pronto per bozze e invii tramite il tuo account Outlook Desktop.
-   - Nella finestra motore Outlook hai anche:
-     * Pulsante "Apri Finestra Gestionale PCC Desk" per riaprire l'interfaccia web.
-     * Scheda "Motore Outlook, Scheduler & Diagnostica" con Diagnostica Sistema,
-       Simulazione Dry-Run ed Esegui Regole Adesso.
+2. DUE MODI PER AVVIARE IN LOCALE SUL TUO PC:
+   OPZIONE A - AVVIO IMMEDIATO (senza compilare .EXE):
+   - Fai doppio clic su "avvia_app_windows.bat".
+
+   OPZIONE B - CREAZIONE ESEGUIBILE UNICO (.EXE):
+   - Fai doppio clic su "crea_eseguibile_exe.bat".
+   - Lo script crea "dist\\PCCDesk_Outlook.exe" gia comprensivo dell'app locale.
+
+3. COLLEGAMENTO UNA TANTUM A MICROSOFT OUTLOOK:
+   - Apri Microsoft Outlook Desktop sul tuo PC.
+   - Avvia "PCCDesk_Outlook.exe" (o "avvia_app_windows.bat").
+   - SOLO la prima volta apparira una piccola finestra per confermare il tuo
+     account Outlook aziendale e attivare "Resta sempre collegato all'avvio di
+     Windows".
+   - Dopo la conferma:
+     * Il programma apre subito l'interfaccia completa PCC Desk in LOCALE su
+       http://127.0.0.1:5678 senza dipendere da internet o sessioni cloud!
+     * Il connettore Outlook resta attivo vicino all'orologio di Windows.
+     * Con tasto destro sull'icona vicino all'orologio puoi riaprire PCC Desk,
+       cambiare account Outlook o uscire in qualsiasi momento.
 `);
 };

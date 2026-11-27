@@ -1,5 +1,4 @@
 import { Order, EmailTemplate, AutomationRule, EmailLog, PlaceholderDefinition, DriveSyncTarget, SecurityConfig, QueuedEmail } from '../types';
-import { INITIAL_TEMPLATES, INITIAL_RULES } from '../data/initialData';
 import { DEFAULT_PLACEHOLDERS } from './emailRenderer';
 
 const STORAGE_KEYS = {
@@ -13,7 +12,7 @@ const STORAGE_KEYS = {
   OUTLOOK_SENDER: 'omniadesk_outlook_sender_v4',
   M365_SENDER: 'omniadesk_m365_sender_v4',
   FILTER_PRESETS: 'omniadesk_filter_presets_v4',
-  SETUP_COMPLETED: 'omniadesk_setup_completed_v1',
+  SETUP_COMPLETED: 'omniadesk_setup_completed_v2',
   SHARED_WORK_EMAIL: 'omniadesk_shared_work_email_v1',
   QUEUED_EMAILS: 'omniadesk_queued_emails_v1',
 };
@@ -65,10 +64,122 @@ export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
   isLocked: false,
 };
 
+const LEGACY_DEMO_ORDERS_MAP = new Map<string, { comune: string; username: string }>([
+  ['ORD-001', { comune: 'sesto san giovanni', username: 'sesto_tributi' }],
+  ['ORD-002', { comune: 'cernusco sul naviglio', username: 'cernusco_spid_adm' }],
+  ['ORD-003', { comune: 'desio', username: 'desio_entrate_admin' }],
+  ['ORD-004', { comune: 'legnano', username: 'legnano_servizio' }],
+  ['ORD-005', { comune: 'rho', username: 'rho_ragioneria' }],
+]);
+
+const LEGACY_DEMO_CREDENTIALS_BY_COMUNE = new Map<string, string>([
+  ['sesto san giovanni', 'sesto_tributi'],
+  ['cernusco sul naviglio', 'cernusco_spid_adm'],
+  ['desio', 'desio_entrate_admin'],
+  ['legnano', 'legnano_servizio'],
+  ['rho', 'rho_ragioneria'],
+]);
+
+const LEGACY_DEMO_LOGS_MAP = new Map<string, { comune: string; email: string }>([
+  ['LOG-001', { comune: 'desio', email: 'ufficio.entrate@comune.desio.mb.it' }],
+  ['LOG-002', { comune: 'rho', email: 'ragioneria@comune.rho.mi.it' }],
+]);
+
+export const isLegacyDemoOrder = (order: Order): boolean => {
+  const comune = String(order.nomeComune || '')
+    .replace(/^comune\s+di\s+/i, '')
+    .trim()
+    .toLowerCase();
+  const username = String(order.credenziali?.nomeUtente || '').trim().toLowerCase();
+  if (!comune || !username) return false;
+
+  const expectedDemoUsername = LEGACY_DEMO_CREDENTIALS_BY_COMUNE.get(comune);
+  if (expectedDemoUsername && expectedDemoUsername === username) {
+    return true;
+  }
+
+  const sig = LEGACY_DEMO_ORDERS_MAP.get(String(order.id || '').trim());
+  return Boolean(sig && comune === sig.comune && username === sig.username);
+};
+
+export const isLegacyDemoLog = (log: EmailLog): boolean => {
+  const sig = LEGACY_DEMO_LOGS_MAP.get(String(log.id || '').trim());
+  if (!sig) return false;
+  const comune = String(log.comune || '').trim().toLowerCase();
+  const email = String(log.email || '').trim().toLowerCase();
+  return comune === sig.comune && email === sig.email;
+};
+
+export const sanitizeLegacyRuleStats = (
+  rules: AutomationRule[],
+  hasRealLogs: boolean
+): { rules: AutomationRule[]; changed: boolean } => {
+  if (hasRealLogs) return { rules, changed: false };
+  let changed = false;
+  const cleaned = rules.map((r) => {
+    if (
+      (r.id === 'RUL-001' && r.totaleInvii === 14) ||
+      (r.id === 'RUL-002' && r.totaleInvii === 5)
+    ) {
+      changed = true;
+      return {
+        ...r,
+        attiva: false,
+        totaleInvii: 0,
+        dataOraProgrammata:
+          r.dataOraProgrammata === '2026-11-01T09:30' ? undefined : r.dataOraProgrammata,
+      };
+    }
+    if (r.id === 'RUL-003' && r.dataOraProgrammata === '2026-11-04T10:00') {
+      changed = true;
+      return { ...r, dataOraProgrammata: undefined };
+    }
+    return r;
+  });
+  return { rules: cleaned, changed };
+};
+
+const PRESEEDED_TEMPLATE_SIGNATURES = new Map<string, string>([
+  ['TPL-001', 'Sollecito Invio Materiale Mancante (Dinamico)'],
+  ['TPL-002', 'Attivazione e Avvio del Servizio (Date Dinamiche)'],
+  ['TPL-003', 'Sollecito Materiale Iniziale (Avvio)'],
+  ['TPL-004', 'Sollecito Materiale (Solo Flusso 003 / Senza Mandati)'],
+  ['TPL-005', 'Comunicazione Debito / Allineamento'],
+  ['TPL-006', 'Avviso Scadenza Lavorazione Trimestrale'],
+]);
+
+const PRESEEDED_RULE_SIGNATURES = new Map<string, string>([
+  ['RUL-001', 'Sollecito Dinamico Materiale Mancante'],
+  ['RUL-002', 'Sollecito Mirato Solo Flusso 003 Mancante'],
+  ['RUL-003', 'Mail di Attivazione e Richiesta Dati Iniziale'],
+]);
+
+export const isLegacyPreseededTemplate = (tpl: EmailTemplate): boolean => {
+  const expectedName = PRESEEDED_TEMPLATE_SIGNATURES.get(String(tpl.id || '').trim());
+  if (!expectedName) return false;
+  const modDate = String(tpl.dataModifica || '').trim();
+  const isUntouchedDate =
+    modDate === '2026-11-16' || modDate === '2026-10-28' || modDate === '2026-10-29';
+  return tpl.nome === expectedName && isUntouchedDate;
+};
+
+export const isLegacyPreseededRule = (rule: AutomationRule): boolean => {
+  const expectedName = PRESEEDED_RULE_SIGNATURES.get(String(rule.id || '').trim());
+  if (!expectedName) return false;
+  return rule.nome === expectedName && (rule.totaleInvii || 0) === 0;
+};
+
 export const loadOrders = (): Order[] => {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.ORDERS);
-    return data ? JSON.parse(data) : [];
+    if (!data) return [];
+    const parsed = JSON.parse(data);
+    if (!Array.isArray(parsed)) return [];
+    const filtered = parsed.filter((o: Order) => !isLegacyDemoOrder(o));
+    if (filtered.length !== parsed.length) {
+      localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(filtered));
+    }
+    return filtered;
   } catch (e) {
     console.error('Failed to load orders', e);
     return [];
@@ -86,10 +197,17 @@ export const saveOrders = (orders: Order[]): void => {
 export const loadTemplates = (): EmailTemplate[] => {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.TEMPLATES);
-    return data ? JSON.parse(data) : INITIAL_TEMPLATES;
+    if (!data) return [];
+    const parsed = JSON.parse(data);
+    if (!Array.isArray(parsed)) return [];
+    const filtered = parsed.filter((t: EmailTemplate) => !isLegacyPreseededTemplate(t));
+    if (filtered.length !== parsed.length) {
+      localStorage.setItem(STORAGE_KEYS.TEMPLATES, JSON.stringify(filtered));
+    }
+    return filtered;
   } catch (e) {
     console.error('Failed to load templates', e);
-    return INITIAL_TEMPLATES;
+    return [];
   }
 };
 
@@ -104,10 +222,19 @@ export const saveTemplates = (templates: EmailTemplate[]): void => {
 export const loadRules = (): AutomationRule[] => {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.RULES);
-    return data ? JSON.parse(data) : INITIAL_RULES;
+    if (!data) return [];
+    const parsed = JSON.parse(data);
+    if (!Array.isArray(parsed)) return [];
+    const hasRealLogs = loadLogs().length > 0;
+    const nonPreseeded = parsed.filter((r: AutomationRule) => !isLegacyPreseededRule(r));
+    const { rules: sanitized, changed } = sanitizeLegacyRuleStats(nonPreseeded, hasRealLogs);
+    if (changed || nonPreseeded.length !== parsed.length) {
+      localStorage.setItem(STORAGE_KEYS.RULES, JSON.stringify(sanitized));
+    }
+    return sanitized;
   } catch (e) {
     console.error('Failed to load rules', e);
-    return INITIAL_RULES;
+    return [];
   }
 };
 
@@ -122,7 +249,14 @@ export const saveRules = (rules: AutomationRule[]): void => {
 export const loadLogs = (): EmailLog[] => {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.LOGS);
-    return data ? JSON.parse(data) : [];
+    if (!data) return [];
+    const parsed = JSON.parse(data);
+    if (!Array.isArray(parsed)) return [];
+    const filtered = parsed.filter((l: EmailLog) => !isLegacyDemoLog(l));
+    if (filtered.length !== parsed.length) {
+      localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(filtered));
+    }
+    return filtered;
   } catch (e) {
     console.error('Failed to load logs', e);
     return [];
@@ -268,7 +402,15 @@ export const loadQueuedEmails = (): QueuedEmail[] => {
     const raw = localStorage.getItem(STORAGE_KEYS.QUEUED_EMAILS);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const activeOrderIds = new Set(loadOrders().map((o) => o.id));
+    const cleaned = parsed.filter(
+      (q: QueuedEmail) => !LEGACY_DEMO_ORDERS_MAP.has(q.ordineId) || activeOrderIds.has(q.ordineId)
+    );
+    if (cleaned.length !== parsed.length) {
+      localStorage.setItem(STORAGE_KEYS.QUEUED_EMAILS, JSON.stringify(cleaned));
+    }
+    return cleaned;
   } catch (e) {
     console.error('Failed to load queued emails', e);
     return [];

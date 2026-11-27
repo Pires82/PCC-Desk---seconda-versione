@@ -81,12 +81,21 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
+  useEffect(() => {
+    if (templates.length === 0) {
+      if (selectedTemplateId !== '') setSelectedTemplateId('');
+    } else if (!templates.some((t) => t.id === selectedTemplateId)) {
+      setSelectedTemplateId(templates[0].id);
+    }
+  }, [templates, selectedTemplateId, isOpen]);
+
   if (!isOpen || !order) return null;
 
+  const hasTemplates = templates.length > 0;
   const currentTemplate = templates.find((t) => t.id === selectedTemplateId) || templates[0];
   const rendered = currentTemplate
     ? renderEmail(currentTemplate, order, placeholders)
-    : { to: '', subject: '', body: '' };
+    : { to: order.emails.join('; '), subject: '', body: '', bodyHtml: undefined };
   const emailDates = calculateOrderEmailDates(order);
 
   const recordActivationIfApplicable = () => {
@@ -103,6 +112,10 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
 
   const handleDesktopOutlookAction = async (mode: 'display' | 'draft' | 'send') => {
     setErrorNotice(null);
+    if (!currentTemplate) {
+      setErrorNotice('Nessun modello email configurato. Crea prima un modello nella scheda Modelli.');
+      return;
+    }
     if (!rendered.to.trim()) {
       setErrorNotice("Nessun indirizzo email destinatario valido presente sull'ente.");
       return;
@@ -149,6 +162,7 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
   };
 
   const handleDownloadEml = () => {
+    if (!currentTemplate) return;
     downloadAsEml(
       rendered.to,
       rendered.subject,
@@ -178,6 +192,7 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
   };
 
   const handleOpenOutlookWeb = () => {
+    if (!currentTemplate) return;
     const url = createOutlookWebLink(rendered.to, rendered.subject, rendered.body);
     window.open(url, '_blank');
 
@@ -196,6 +211,7 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
   };
 
   const handleMailto = () => {
+    if (!currentTemplate) return;
     const url = createMailtoLink(rendered.to, rendered.subject, rendered.body);
     window.location.href = url;
 
@@ -335,6 +351,18 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
             </button>
           </div>
 
+          {!hasTemplates && (
+            <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-lg text-amber-950 flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="text-xs">
+                <div className="font-bold">Nessun modello email configurato</div>
+                <p className="text-amber-900 mt-0.5">
+                  Vai nella scheda principale <strong>Modelli</strong> per creare il tuo primo modello email (o caricare i modelli base) prima di inviare o generare bozze.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Template & Sender Selector */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
@@ -342,15 +370,20 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
                 Seleziona Modello Email da Utilizzare
               </label>
               <select
+                disabled={!hasTemplates}
                 value={selectedTemplateId}
                 onChange={(e) => setSelectedTemplateId(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white disabled:bg-slate-100 disabled:text-slate-400"
               >
-                {templates.map((tpl) => (
-                  <option key={tpl.id} value={tpl.id}>
-                    [{tpl.categoria}] {tpl.nome}
-                  </option>
-                ))}
+                {!hasTemplates ? (
+                  <option value="">Nessun modello presente</option>
+                ) : (
+                  templates.map((tpl) => (
+                    <option key={tpl.id} value={tpl.id}>
+                      [{tpl.categoria}] {tpl.nome}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -471,24 +504,27 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             <button
+              disabled={!hasTemplates}
               onClick={handleMailto}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <ExternalLink className="w-3.5 h-3.5 text-slate-500" />
               <span>Mailto</span>
             </button>
 
             <button
+              disabled={!hasTemplates}
               onClick={handleOpenOutlookWeb}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <ExternalLink className="w-3.5 h-3.5 text-blue-600" />
               <span>Outlook Web</span>
             </button>
 
             <button
+              disabled={!hasTemplates}
               onClick={handleDownloadEml}
-              className="flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Apri in Outlook (.EML)</span>
@@ -498,9 +534,9 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
               <>
                 <button
                   type="button"
-                  disabled={sendingPcMode !== null}
+                  disabled={!hasTemplates || sendingPcMode !== null}
                   onClick={() => handleDesktopOutlookAction('draft')}
-                  className="flex items-center gap-1.5 px-3 py-1.5 font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition cursor-pointer disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-3 py-1.5 font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   {sendingPcMode === 'draft' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -511,9 +547,9 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={sendingPcMode !== null}
+                  disabled={!hasTemplates || sendingPcMode !== null}
                   onClick={() => handleDesktopOutlookAction('send')}
-                  className="flex items-center gap-1.5 px-4 py-1.5 font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition shadow-xs cursor-pointer disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-4 py-1.5 font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition shadow-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   {sendingPcMode === 'send' ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />

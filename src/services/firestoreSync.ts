@@ -936,6 +936,28 @@ export async function deleteTemplateInCloud(workspaceUid: string, tplId: string)
   }
 }
 
+export async function batchDeleteTemplatesInCloud(
+  workspaceUid: string,
+  tplIds: string[]
+): Promise<void> {
+  if (!tplIds || tplIds.length === 0) return;
+  const path = `users/${workspaceUid}/templates`;
+  try {
+    const CHUNK_SIZE = 400;
+    const uniqueSafeIds = Array.from(new Set(tplIds.map((id) => sanitizeDocId(id))));
+    for (let i = 0; i < uniqueSafeIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueSafeIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const safeId of chunk) {
+        batch.delete(doc(db, 'users', workspaceUid, 'templates', safeId));
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 export async function upsertRuleInCloud(
   workspaceUid: string,
   rule: AutomationRule,
@@ -963,6 +985,28 @@ export async function deleteRuleInCloud(workspaceUid: string, ruleId: string): P
   const path = `users/${workspaceUid}/rules/${safeId}`;
   try {
     await deleteDoc(doc(db, 'users', workspaceUid, 'rules', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function batchDeleteRulesInCloud(
+  workspaceUid: string,
+  ruleIds: string[]
+): Promise<void> {
+  if (!ruleIds || ruleIds.length === 0) return;
+  const path = `users/${workspaceUid}/rules`;
+  try {
+    const CHUNK_SIZE = 400;
+    const uniqueSafeIds = Array.from(new Set(ruleIds.map((id) => sanitizeDocId(id))));
+    for (let i = 0; i < uniqueSafeIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueSafeIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const safeId of chunk) {
+        batch.delete(doc(db, 'users', workspaceUid, 'rules', safeId));
+      }
+      await batch.commit();
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -1009,13 +1053,19 @@ export async function addLogInCloud(
 }
 
 export async function clearLogsInCloud(workspaceUid: string, logIds: string[]): Promise<void> {
+  if (!logIds || logIds.length === 0) return;
   const path = `users/${workspaceUid}/logs`;
   try {
-    const batch = writeBatch(db);
-    for (const id of logIds) {
-      batch.delete(doc(db, 'users', workspaceUid, 'logs', sanitizeDocId(id)));
+    const CHUNK_SIZE = 400;
+    const uniqueSafeIds = Array.from(new Set(logIds.map((id) => sanitizeDocId(id))));
+    for (let i = 0; i < uniqueSafeIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueSafeIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const safeId of chunk) {
+        batch.delete(doc(db, 'users', workspaceUid, 'logs', safeId));
+      }
+      await batch.commit();
     }
-    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

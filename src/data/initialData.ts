@@ -1,243 +1,14 @@
 import { Order, EmailTemplate, AutomationRule, EmailLog } from '../types';
 
-export const INITIAL_ORDERS: Order[] = [
-  {
-    id: 'ORD-002',
-    nomeComune: 'Cernusco sul Naviglio',
-    anniAllineare: '2026 - 2027',
-    anniScadenze: '2026 - 2027',
-    annoCompetenza: 2026,
-    trimestre: 'T1_APRILE',
-    servizioScadenze: {
-      acquistato: 'Sì',
-      completato: 'No',
-    },
-    credenziali: {
-      tipo: 'SPID',
-      nomeUtente: 'cernusco_spid_adm',
-      password: 'Naviglio*2026#Spid',
-      spidProvider: 'Poste Italiane',
-      spidTelefonoOtp: '335 9876543',
-      spidNote: 'Accesso SPID Livello 2 con App BancoPosta',
-    },
-    referenti: [
-      { id: 'ref-1', nome: 'Rag. Marco Fontana', ruolo: 'Istruttore Direttivo' },
-    ],
-    emails: ['servizi.finanziari@comune.cernuscosulnaviglio.mi.it', 'marco.fontana@comune.cernusco.it'],
-    telefoni: [
-      { id: 'tel-1', numero: '02 9278234', intestatario: 'Ufficio Ragioneria' },
-      { id: 'tel-2', numero: '335 9876543', intestatario: 'Rag. Marco Fontana (OTP)' },
-    ],
-    materiale: {
-      nonPagate: 'Fare senza',
-      flusso003: 'No',
-      passwordRicevuta: 'No',
-      exportRicevuto: 'No',
-    },
-    dataOraAttivazione: '',
-    fattoStepPrecedente: 'No',
-    dataOraReport: '',
-    dataFattura: '',
-    haArretrati: false,
-    finito: 'No',
-    gestionale: 'Halley',
-    note: 'Per le non pagate il comune ha concordato di procedere con fare senza.',
-    rigaStato: 'InCorso',
-    rigaCompletata: false,
-    rigaAnnullata: false,
-    rigaInAttesaOrdine: false,
-    dataInserimento: '2026-10-20',
-    stato: 'In attesa materiale',
-  },
-  {
-    id: 'ORD-003',
-    nomeComune: 'Desio',
-    anniAllineare: '2026 - 2028',
-    anniScadenze: '2026 - 2028',
-    annoCompetenza: 2026,
-    trimestre: 'T1_APRILE',
-    servizioScadenze: {
-      acquistato: 'Sì',
-      completato: 'Sì',
-    },
-    credenziali: {
-      tipo: 'SPID',
-      nomeUtente: 'desio_entrate_admin',
-      password: 'DesioPass!2026#',
-      spidProvider: 'InfoCert',
-      spidTelefonoOtp: '348 1122334',
-    },
-    referenti: [
-      { id: 'ref-1', nome: 'Dott. Roberto Mariani', ruolo: 'Dirigente Area Economica' },
-      { id: 'ref-2', nome: 'Dott.ssa Silvia Sala', ruolo: 'Funzionario Tributi' },
-    ],
-    emails: ['ufficio.entrate@comune.desio.mb.it', 'silvia.sala@comune.desio.mb.it'],
-    telefoni: [
-      { id: 'tel-1', numero: '0362 3921', intestatario: 'Centralino Entrate' },
-      { id: 'tel-2', numero: '0362 392215', intestatario: 'Dott.ssa Silvia Sala' },
-    ],
-    materiale: {
-      nonPagate: 'Sì',
-      flusso003: 'Sì',
-      passwordRicevuta: 'Sì',
-      exportRicevuto: 'Sì',
-    },
-    dataOraAttivazione: '24/10/2026 10:30',
-    fattoStepPrecedente: 'Sì',
-    dataOraReport: '28/10/2026 16:45',
-    dataFattura: '',
-    haArretrati: false,
-    finito: 'Sì',
-    gestionale: 'Maggioli',
-    note: 'Tutto il materiale pervenuto regolarmente. Servizio allineato e concluso per T1.',
-    rigaStato: 'Completato',
-    rigaCompletata: true,
-    rigaAnnullata: false,
-    rigaInAttesaOrdine: false,
-    dataInserimento: '2026-10-01',
-    stato: 'Completato',
-  },
-  {
-    id: 'ORD-004',
-    nomeComune: 'Legnano',
-    anniAllineare: '2026 - 2029',
-    anniScadenze: '2026 - 2029',
-    annoCompetenza: 2026,
-    trimestre: 'T1_APRILE',
-    servizioScadenze: {
-      acquistato: 'Sì',
-      completato: 'No',
-    },
-    credenziali: {
-      tipo: 'SPID',
-      nomeUtente: 'legnano_servizio',
-      password: 'Legnano*Omnia#99',
-      spidProvider: 'Aruba ID',
-      spidTelefonoOtp: '340 5566778',
-    },
-    referenti: [
-      { id: 'ref-1', nome: 'Ing. Elena Colombo', ruolo: 'Settore Tributi' },
-      { id: 'ref-2', nome: 'Dott. Paolo Galli', ruolo: 'Ufficio Entrate' },
-    ],
-    emails: ['protocollo@comune.legnano.mi.it', 'tributi@comune.legnano.mi.it'],
-    telefoni: [
-      { id: 'tel-1', numero: '0331 471111', intestatario: 'Protocollo Generale' },
-      { id: 'tel-2', numero: '0331 471203', intestatario: 'Ing. Colombo' },
-    ],
-    materiale: {
-      nonPagate: 'No',
-      flusso003: 'Fare senza',
-      passwordRicevuta: 'Sì',
-      exportRicevuto: 'No',
-    },
-    dataOraAttivazione: '',
-    fattoStepPrecedente: 'No',
-    dataOraReport: '',
-    dataFattura: '12/10/2026',
-    haArretrati: true,
-    finito: 'No',
-    gestionale: 'Civilia Open (Dedagroup)',
-    note: 'Contratto pluriennale acquistato fino al 2029 compreso. Arretrati fattura anno 2025.',
-    rigaStato: 'InCorso',
-    rigaCompletata: false,
-    rigaAnnullata: false,
-    rigaInAttesaOrdine: false,
-    dataInserimento: '2026-10-18',
-    stato: 'In attesa materiale',
-  },
-  {
-    id: 'ORD-005',
-    nomeComune: 'Rho',
-    anniAllineare: '2026 - 2027',
-    anniScadenze: 'Non acquistato',
-    annoCompetenza: 2026,
-    trimestre: 'T1_APRILE',
-    servizioScadenze: {
-      acquistato: 'No',
-      completato: 'No',
-    },
-    credenziali: {
-      tipo: 'Standard',
-      nomeUtente: 'rho_ragioneria',
-      password: 'Rho#Service2026!',
-    },
-    referenti: [
-      { id: 'ref-1', nome: 'Dott. Andrea Villa', ruolo: 'Capo Servizio Tributi' },
-    ],
-    emails: ['ragioneria@comune.rho.mi.it'],
-    telefoni: [
-      { id: 'tel-1', numero: '02 933321', intestatario: 'Dott. Andrea Villa' },
-    ],
-    materiale: {
-      nonPagate: 'Sì',
-      flusso003: 'Sì',
-      passwordRicevuta: 'Sì',
-      exportRicevuto: 'Sì',
-    },
-    dataOraAttivazione: '22/10/2026 14:15',
-    fattoStepPrecedente: 'Sì',
-    dataOraReport: '24/10/2026 11:20',
-    dataFattura: '',
-    haArretrati: false,
-    finito: 'No',
-    gestionale: 'Engineering',
-    note: 'Database importato, avviata elaborazione allineamento tributi.',
-    rigaStato: 'InAttesaOrdine',
-    rigaCompletata: false,
-    rigaAnnullata: false,
-    rigaInAttesaOrdine: true,
-    dataInserimento: '2026-09-28',
-    stato: 'In attesa ordine',
-  },
-  {
-    id: 'ORD-001',
-    nomeComune: 'Sesto San Giovanni',
-    anniAllineare: '2026 - 2028',
-    anniScadenze: '2026 - 2028',
-    annoCompetenza: 2026,
-    trimestre: 'T1_APRILE',
-    servizioScadenze: {
-      acquistato: 'Sì',
-      completato: 'No',
-    },
-    credenziali: {
-      tipo: 'Standard',
-      nomeUtente: 'sesto_tributi',
-      password: 'Omnia#2026!Sesto',
-    },
-    referenti: [
-      { id: 'ref-1', nome: 'Dott.ssa Laura Brambilla', ruolo: 'Responsabile Tributi' },
-      { id: 'ref-2', nome: 'Rag. Giorgio Villa', ruolo: 'Referente IUC/IMU' },
-    ],
-    emails: ['tributi@comune.sestosg.net', 'ufficio.finanziario@comune.sestosg.net'],
-    telefoni: [
-      { id: 'tel-1', numero: '02 2496881', intestatario: 'Dott.ssa Brambilla' },
-      { id: 'tel-2', numero: '02 2496885', intestatario: 'Rag. Giorgio Villa' },
-    ],
-    materiale: {
-      nonPagate: 'No',
-      flusso003: 'No',
-      passwordRicevuta: 'Sì',
-      exportRicevuto: 'No',
-    },
-    dataOraAttivazione: '',
-    fattoStepPrecedente: 'No',
-    dataOraReport: '',
-    dataFattura: '',
-    haArretrati: false,
-    finito: 'No',
-    gestionale: 'Kibernetes',
-    note: 'In attesa dell\'estratto non pagate e del tracciato 003.',
-    rigaStato: 'InCorso',
-    rigaCompletata: false,
-    rigaAnnullata: false,
-    rigaInAttesaOrdine: false,
-    dataInserimento: '2026-10-15',
-    stato: 'In attesa materiale',
-  },
-];
+export const INITIAL_ORDERS: Order[] = [];
 
-export const INITIAL_TEMPLATES: EmailTemplate[] = [
+export const INITIAL_TEMPLATES: EmailTemplate[] = [];
+
+export const INITIAL_RULES: AutomationRule[] = [];
+
+export const INITIAL_LOGS: EmailLog[] = [];
+
+export const SUGGESTED_DEFAULT_TEMPLATES: EmailTemplate[] = [
   {
     id: 'TPL-001',
     nome: 'Sollecito Invio Materiale Mancante (Dinamico)',
@@ -366,20 +137,19 @@ Coordinamento Servizi`
   }
 ];
 
-export const INITIAL_RULES: AutomationRule[] = [
+export const SUGGESTED_DEFAULT_RULES: AutomationRule[] = [
   {
     id: 'RUL-001',
     nome: 'Sollecito Dinamico Materiale Mancante',
     descrizione: 'Genera bozze dinamiche chiedendo SOLO i dati ancora mancanti (Non pagate al trimestre, 003 con date esatte, Password).',
     templateId: 'TPL-001',
     tipoTrigger: 'materiale_non_inviato',
-    attiva: true,
-    dataOraProgrammata: '2026-11-01T09:30',
+    attiva: false,
     oraRicorrente: '09:30',
     soloMaterialeNonInviato: true,
     condizioneMateriale: 'qualsiasi_mancante',
     filtroStato: 'In attesa materiale',
-    totaleInvii: 14
+    totaleInvii: 0
   },
   {
     id: 'RUL-002',
@@ -387,11 +157,11 @@ export const INITIAL_RULES: AutomationRule[] = [
     descrizione: 'Scatta solo per i comuni che hanno già inviato le Non Pagate ma a cui manca ancora il Flusso 003.',
     templateId: 'TPL-004',
     tipoTrigger: 'materiale_non_inviato',
-    attiva: true,
+    attiva: false,
     soloMaterialeNonInviato: true,
     condizioneMateriale: 'manca_solo_003',
     filtroStato: 'Tutti',
-    totaleInvii: 5
+    totaleInvii: 0
   },
   {
     id: 'RUL-003',
@@ -400,37 +170,9 @@ export const INITIAL_RULES: AutomationRule[] = [
     templateId: 'TPL-002',
     tipoTrigger: 'data_fissa',
     attiva: false,
-    dataOraProgrammata: '2026-11-04T10:00',
     soloMaterialeNonInviato: false,
     condizioneMateriale: 'attivazione_da_inviare',
     filtroStato: 'Tutti',
     totaleInvii: 0
-  }
-];
-
-export const INITIAL_LOGS: EmailLog[] = [
-  {
-    id: 'LOG-001',
-    dataInvio: '2026-10-24T10:30:15',
-    comune: 'Desio',
-    email: 'ufficio.entrate@comune.desio.mb.it',
-    oggetto: 'ATTIVAZIONE SERVIZIO: Avvio lavorazioni e credenziali - Desio',
-    templateNome: 'Attivazione Servizio e Rilascio Credenziali',
-    regolaNome: 'Attivazione Servizio',
-    canale: 'Outlook Desktop (.eml)',
-    stato: 'Successo',
-    note: 'Inviata mail di attivazione per SPID InfoCert.'
-  },
-  {
-    id: 'LOG-002',
-    dataInvio: '2026-10-22T14:15:00',
-    comune: 'Rho',
-    email: 'ragioneria@comune.rho.mi.it',
-    oggetto: 'ATTIVAZIONE SERVIZIO: Avvio lavorazioni e credenziali - Rho',
-    templateNome: 'Attivazione Servizio e Rilascio Credenziali',
-    regolaNome: 'Attivazione Servizio',
-    canale: 'Outlook Desktop (.eml)',
-    stato: 'Successo',
-    note: 'Inviata mail di attivazione credenziali standard.'
   }
 ];

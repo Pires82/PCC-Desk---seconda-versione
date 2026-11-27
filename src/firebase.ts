@@ -132,6 +132,18 @@ export async function connectGoogleDriveAccountPopup(): Promise<{
     if (code === 'auth/popup-blocked') {
       throw new Error('Popup bloccato dal browser: consenti i popup per collegare Google Drive.');
     }
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      const port = typeof window !== 'undefined' ? window.location.port : '';
+      if (host === '127.0.0.1' && port) {
+        throw new Error(
+          `Dominio 127.0.0.1 non autorizzato da Firebase Auth. Apri l'app su http://localhost:${port}/ per collegare Google Drive senza errori.`
+        );
+      }
+      throw new Error(
+        `Dominio "${host}" non autorizzato in Firebase Authentication (auth/unauthorized-domain). Aggiungi "${host}" nei Domini Autorizzati della Console Firebase oppure usa "Collega Cartella OneDrive / Dropbox / PC" qui sotto.`
+      );
+    }
     throw err;
   } finally {
     drivePopupInFlight = false;

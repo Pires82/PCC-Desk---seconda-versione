@@ -10,6 +10,7 @@ import {
   resolveSinglePlaceholderPreview,
 } from '../utils/emailRenderer';
 import { triggerFileDownload } from '../utils/storage';
+import { SUGGESTED_DEFAULT_TEMPLATES } from '../data/initialData';
 import {
   sanitizeTemplateHtml,
   plainTextToHtml,
@@ -122,6 +123,8 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
   );
 
   const [savedNotice, setSavedNotice] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [confirmDeleteTplId, setConfirmDeleteTplId] = useState<string | null>(null);
   const [lastFocusedField, setLastFocusedField] = useState<'oggetto' | 'corpo'>('corpo');
   const [editorFontFamily, setEditorFontFamily] = useState<string>('Arial, sans-serif');
   const [editorFontSize, setEditorFontSize] = useState<string>('10pt');
@@ -133,6 +136,23 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
   const bodyEditorRef = useRef<HTMLDivElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
   const customValueTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const currentTemplateExists = templates.some((t) => t.id === selectedTemplateId);
+
+  useEffect(() => {
+    if (templates.length === 0) {
+      if (selectedTemplateId !== '') {
+        setSelectedTemplateId('');
+      }
+      return;
+    }
+    if (!templates.some((t) => t.id === selectedTemplateId)) {
+      const first = templates[0];
+      setSelectedTemplateId(first.id);
+      setEditForm(first);
+      setEditorLoadKey((k) => k + 1);
+    }
+  }, [templates, selectedTemplateId]);
 
   const getInitialEditorHtml = (tpl: EmailTemplate): string => {
     if (tpl.corpoHtml && tpl.corpoHtml.trim()) {
@@ -312,24 +332,40 @@ Ufficio Gestione Servizi`;
     setEditorLoadKey((k) => k + 1);
   };
 
-  const handleDeleteTemplateClick = (tplId: string, tplNome: string, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    if (templates.length <= 1) {
-      alert('Non è possibile eliminare tutti i modelli. Deve rimanere almeno un modello configurato.');
-      return;
+  const handleLoadSuggestedTemplates = () => {
+    const stamp = Date.now().toString().slice(-5);
+    const today = new Date().toISOString().split('T')[0];
+    const cloned = SUGGESTED_DEFAULT_TEMPLATES.map((tpl, idx) => ({
+      ...tpl,
+      id: `TPL-STD-${stamp}-${idx + 1}`,
+      corpoHtml: tpl.corpoHtml || plainTextToHtml(tpl.corpo, 'Arial, sans-serif', '10pt'),
+      dataModifica: today,
+    }));
+    cloned.forEach((tpl) => onSaveTemplate(tpl));
+    if (cloned.length > 0) {
+      setSelectedTemplateId(cloned[0].id);
+      setEditForm(cloned[0]);
+      setEditorLoadKey((k) => k + 1);
     }
-    const confirmed = window.confirm(`Sei sicuro di voler eliminare definitivamente il modello "${tplNome}"?`);
-    if (!confirmed) return;
+    setUploadNotice({
+      type: 'ok',
+      text: `Caricati ${cloned.length} modelli base suggeriti pronti da personalizzare.`,
+    });
+    setTimeout(() => setUploadNotice(null), 4000);
+  };
 
+  const handleConfirmDeleteTemplate = (tplId: string) => {
     onDeleteTemplate(tplId);
+    setConfirmDeleteTplId(null);
 
-    // If currently selected template is deleted, select another
     if (selectedTemplateId === tplId) {
       const remaining = templates.filter((t) => t.id !== tplId);
       if (remaining.length > 0) {
         setSelectedTemplateId(remaining[0].id);
         setEditForm(remaining[0]);
         setEditorLoadKey((k) => k + 1);
+      } else {
+        setSelectedTemplateId('');
       }
     }
   };
@@ -340,13 +376,19 @@ Ufficio Gestione Servizi`;
       ? sanitizeTemplateHtml(bodyEditorRef.current.innerHTML)
       : editForm.corpoHtml;
     const currentPlain = currentHtml ? htmlToPlainText(currentHtml) : editForm.corpo;
+    const targetId =
+      editForm.id && editForm.id !== 'TPL-NEW'
+        ? editForm.id
+        : `TPL-${Date.now().toString().slice(-4)}`;
     const updated: EmailTemplate = {
       ...editForm,
+      id: targetId,
       corpo: currentPlain || editForm.corpo,
       corpoHtml: currentHtml || editForm.corpoHtml,
       dataModifica: new Date().toISOString().split('T')[0],
     };
     setEditForm(updated);
+    setSelectedTemplateId(updated.id);
     onSaveTemplate(updated);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2500);
@@ -363,7 +405,19 @@ Ufficio Gestione Servizi`;
         const content = event.target?.result as string;
         const isHtmlFile = /\.html?$/i.test(file.name) || /<(div|p|span|b|strong|u|table|html|body)\b/i.test(content);
 
-        let newSubject = editForm.oggetto;
+        const baseTpl = currentTemplateExists
+          ? editForm
+          : {
+              id: `TPL-${Date.now().toString().slice(-4)}`,
+              nome: '',
+              descrizione: 'Modello importato da file',
+              categoria: 'Avvio' as TemplateCategoria,
+              oggetto: 'Comunicazione {{nome_comune}}',
+              corpo: '',
+              dataModifica: new Date().toISOString().split('T')[0],
+            };
+
+        let newSubject = baseTpl.oggetto;
         let newBody = content;
         let newBodyHtml: string | undefined;
 
@@ -372,7 +426,6 @@ Ufficio Gestione Servizi`;
           newBodyHtml = cleanHtml;
           newBody = htmlToPlainText(cleanHtml);
         } else {
-          // If file contains OGGETTO: ...
           if (content.includes('---CORPO---')) {
             const parts = content.split('---CORPO---');
             newSubject = parts[0].replace(/OGGETTO:/i, '').trim();
@@ -386,20 +439,29 @@ Ufficio Gestione Servizi`;
         }
 
         const updated: EmailTemplate = {
-          ...editForm,
+          ...baseTpl,
           nome: file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' '),
-          oggetto: newSubject || editForm.oggetto,
+          oggetto: newSubject || baseTpl.oggetto,
           corpo: newBody,
           corpoHtml: newBodyHtml,
           dataModifica: new Date().toISOString().split('T')[0],
         };
 
+        setSelectedTemplateId(updated.id);
         setEditForm(updated);
         setEditorLoadKey((k) => k + 1);
         onSaveTemplate(updated);
-        alert(`File "${file.name}" caricato con successo nel modello!`);
+        setUploadNotice({
+          type: 'ok',
+          text: `File "${file.name}" caricato con successo nel modello!`,
+        });
+        setTimeout(() => setUploadNotice(null), 4000);
       } catch {
-        alert('Errore durante la lettura del file.');
+        setUploadNotice({
+          type: 'err',
+          text: 'Errore durante la lettura del file.',
+        });
+        setTimeout(() => setUploadNotice(null), 4000);
       }
     };
     reader.readAsText(file);
@@ -689,7 +751,8 @@ Ufficio Gestione Servizi`;
 
           <button
             onClick={handleDownloadTemplateFile}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition cursor-pointer"
+            disabled={!currentTemplateExists}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             title="Scarica il modello attuale mantenendo la formattazione originale"
           >
             <Download className="w-3.5 h-3.5 text-slate-500" />
@@ -698,13 +761,32 @@ Ufficio Gestione Servizi`;
 
           <button
             onClick={handleNewTemplate}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition shadow-xs"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition shadow-xs cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Nuovo Modello</span>
           </button>
         </div>
       </div>
+
+      {uploadNotice && (
+        <div
+          className={`px-4 py-2.5 rounded-lg border text-xs font-semibold flex items-center justify-between ${
+            uploadNotice.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <span>{uploadNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setUploadNotice(null)}
+            className="text-current opacity-60 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Main Workspace: 2-column layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -742,11 +824,14 @@ Ufficio Gestione Servizi`;
           <div className="divide-y divide-slate-100 max-h-[620px] overflow-y-auto">
             {filteredTemplates.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-400">
-                Nessun modello trovato in questa categoria.
+                {templates.length === 0
+                  ? 'Nessun modello email configurato. Crea o carica i tuoi modelli qui accanto.'
+                  : 'Nessun modello trovato in questa categoria.'}
               </div>
             ) : (
               filteredTemplates.map((tpl) => {
                 const isSelected = tpl.id === selectedTemplateId;
+                const isConfirmingDel = confirmDeleteTplId === tpl.id;
                 return (
                   <div
                     key={tpl.id}
@@ -761,14 +846,39 @@ Ufficio Gestione Servizi`;
                       <h4 className="text-xs font-bold text-slate-900 leading-snug">
                         {tpl.nome}
                       </h4>
-                      <button
-                        type="button"
-                        onClick={(e) => handleDeleteTemplateClick(tpl.id, tpl.nome, e)}
-                        className="text-slate-300 hover:text-rose-600 p-1 rounded-md hover:bg-rose-50 transition cursor-pointer"
-                        title={`Elimina modello "${tpl.nome}"`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {isConfirmingDel ? (
+                        <div
+                          className="flex items-center gap-1 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmDeleteTemplate(tpl.id)}
+                            className="px-1.5 py-0.5 text-[10px] font-bold text-white bg-rose-600 hover:bg-rose-700 rounded cursor-pointer"
+                          >
+                            Elimina
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteTplId(null)}
+                            className="px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
+                          >
+                            Annulla
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteTplId(tpl.id);
+                          }}
+                          className="text-slate-300 hover:text-rose-600 p-1 rounded-md hover:bg-rose-50 transition cursor-pointer"
+                          title={`Elimina modello "${tpl.nome}"`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
 
                     <div className="mt-1 flex items-center gap-1.5 flex-wrap">
@@ -801,6 +911,48 @@ Ufficio Gestione Servizi`;
 
         {/* Right Column: Editor & Live Preview (8 cols) */}
         <div className="lg:col-span-8 space-y-6">
+          {!currentTemplateExists ? (
+            <div className="bg-white rounded-xl border border-dashed border-slate-300 shadow-xs p-8 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
+                <Sparkles className="w-6 h-6" />
+              </div>
+              <div className="max-w-md mx-auto space-y-1.5">
+                <h3 className="text-base font-bold text-slate-900">
+                  Nessun modello email configurato
+                </h3>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  L&apos;archivio parte pulito così puoi impostare qui i tuoi modelli personalizzati (o caricare file <code className="font-mono bg-slate-100 px-1 rounded">.html</code> / <code className="font-mono bg-slate-100 px-1 rounded">.txt</code> dal PC). Se vuoi, puoi anche caricare i 6 modelli base suggeriti come punto di partenza.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={handleNewTemplate}
+                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition shadow-xs cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Crea Primo Modello Email</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition cursor-pointer"
+                >
+                  <Upload className="w-4 h-4 text-slate-500" />
+                  <span>Carica .html / .txt</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLoadSuggestedTemplates}
+                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-indigo-600" />
+                  <span>Carica {SUGGESTED_DEFAULT_TEMPLATES.length} Modelli Base Suggeriti</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
           {/* Template Editor */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
@@ -813,15 +965,34 @@ Ufficio Gestione Servizi`;
               </div>
 
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={(e) => handleDeleteTemplateClick(editForm.id, editForm.nome, e)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition cursor-pointer"
-                  title="Elimina questo modello"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Elimina</span>
-                </button>
+                {confirmDeleteTplId === editForm.id ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmDeleteTemplate(editForm.id)}
+                      className="px-2.5 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer"
+                    >
+                      Conferma Eliminazione
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteTplId(null)}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                    >
+                      Annulla
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteTplId(editForm.id)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition cursor-pointer"
+                    title="Elimina questo modello"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Elimina</span>
+                  </button>
+                )}
 
                 {savedNotice && (
                   <span className="text-xs text-emerald-600 font-medium flex items-center gap-1">
@@ -1828,6 +1999,8 @@ Ufficio Gestione Servizi`;
               </div>
             )}
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>

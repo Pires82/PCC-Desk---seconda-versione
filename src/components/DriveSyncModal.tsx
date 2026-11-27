@@ -170,9 +170,24 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
 
         <div className="p-6 overflow-y-auto space-y-6 text-xs">
           {errMsg && (
-            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 flex items-center gap-2 font-medium">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>{errMsg}</span>
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 space-y-2 font-medium">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{errMsg}</span>
+              </div>
+              {typeof window !== 'undefined' &&
+                window.location.hostname === '127.0.0.1' &&
+                errMsg.includes('localhost') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.location.href = window.location.href.replace('127.0.0.1', 'localhost');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+                  >
+                    <span>Apri subito su http://localhost:{window.location.port || '5678'}/</span>
+                  </button>
+                )}
             </div>
           )}
 

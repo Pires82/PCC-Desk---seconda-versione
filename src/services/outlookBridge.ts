@@ -1,12 +1,21 @@
 // Client helper per dialogare con l'App Python Windows (outlook_gestionale_app.py)
 // in ascolto su http://127.0.0.1:5678 mentre Microsoft Outlook è aperto sul PC.
 
-export const OUTLOOK_BRIDGE_URL = 'http://127.0.0.1:5678';
+export const OUTLOOK_BRIDGE_URL =
+  typeof window !== 'undefined' && window.location?.port === '5678'
+    ? window.location.origin
+    : 'http://127.0.0.1:5678';
 
 export interface OutlookBridgeHealth {
   ok: boolean;
   outlookAvailable: boolean;
   accounts: string[];
+  paired?: boolean;
+  selectedSender?: string;
+  webAppUrl?: string;
+  localWebAppAvailable?: boolean;
+  activeYear?: number | null;
+  activeQuarter?: string | null;
   version?: string;
   isFrozenExe?: boolean;
   testMode?: boolean;
@@ -39,6 +48,12 @@ export async function checkOutlookBridgeHealth(): Promise<OutlookBridgeHealth | 
       ok: Boolean(data.ok),
       outlookAvailable: Boolean(data.outlookAvailable),
       accounts: Array.isArray(data.accounts) ? data.accounts : [],
+      paired: Boolean(data.paired),
+      selectedSender: typeof data.selectedSender === 'string' ? data.selectedSender : '',
+      webAppUrl: typeof data.webAppUrl === 'string' ? data.webAppUrl : '',
+      localWebAppAvailable: Boolean(data.localWebAppAvailable),
+      activeYear: typeof data.activeYear === 'number' ? data.activeYear : null,
+      activeQuarter: typeof data.activeQuarter === 'string' ? data.activeQuarter : null,
       version: data.version,
       isFrozenExe: Boolean(data.isFrozenExe),
       testMode: Boolean(data.testMode),
@@ -47,6 +62,36 @@ export async function checkOutlookBridgeHealth(): Promise<OutlookBridgeHealth | 
     };
   } catch {
     return null;
+  }
+}
+
+export async function pairOutlookBridge(payload: {
+  senderEmail: string;
+  webAppUrl?: string;
+}): Promise<{ ok: boolean; senderEmail?: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2000);
+  try {
+    const res = await fetch(`${OUTLOOK_BRIDGE_URL}/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      throw new Error(
+        data.error || 'Impossibile collegare il connettore Outlook su 127.0.0.1:5678.'
+      );
+    }
+    return { ok: Boolean(data.ok), senderEmail: data.senderEmail };
+  } catch (err) {
+    clearTimeout(timeout);
+    if (err instanceof Error && err.name !== 'AbortError') {
+      throw err;
+    }
+    throw new Error('Connettore Outlook non raggiungibile su 127.0.0.1:5678.');
   }
 }
 
@@ -62,8 +107,23 @@ export async function dispatchViaOutlookBridge(
   if (!res.ok || data.error) {
     throw new Error(
       data.error ||
-        'Impossibile contattare il Ponte Outlook PC (avvia outlook_gestionale_app.py su Windows).'
+        'Impossibile contattare il Ponte Outlook PC (avvia PCCDesk_Outlook.exe su Windows).'
     );
   }
   return data;
+}
+
+export async function clearLocalOutlookBridgeData(): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1500);
+    const res = await fetch(`${OUTLOOK_BRIDGE_URL}/clear-local-data`, {
+      method: 'POST',
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    return res.ok;
+  } catch {
+    return false;
+  }
 }

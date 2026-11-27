@@ -13,7 +13,7 @@ import {
   OutlookBridgeHealth,
 } from '../services/outlookBridge';
 import { triggerFileDownload } from '../utils/storage';
-import { createZipBlob } from '../utils/zipBuilder';
+import { downloadLocalWindowsPack } from '../utils/localPackageBuilder';
 import {
   Download,
   Terminal,
@@ -56,9 +56,10 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
 
   const [testMode, setTestMode] = useState<boolean>(false);
   const [testRecipientEmail, setTestRecipientEmail] = useState<string>(outlookSenderEmail);
-  const [appUrl, setAppUrl] = useState<string>(() =>
-    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : ''
-  );
+  const [includeLocalWebApp, setIncludeLocalWebApp] = useState<boolean>(true);
+  const [downloadingZip, setDownloadingZip] = useState<boolean>(false);
+  const [downloadZipNotice, setDownloadZipNotice] = useState<string | null>(null);
+  const [appUrl, setAppUrl] = useState<string>('http://localhost:5678/');
 
   const [bridgeChecking, setBridgeChecking] = useState(false);
   const [pingLoading, setPingLoading] = useState(false);
@@ -117,6 +118,9 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
         activeYear: currentYear ?? null,
         activeQuarter: currentQuarter ?? null,
         webAppUrl: appUrl.trim(),
+        outlookPaired: false,
+        outlookSenderEmail: outlookSenderEmail.trim(),
+        autoStartWindows: true,
         testMode,
         testRecipientEmail: effectiveTestRecipient,
         dispatchedKeys: [],
@@ -129,16 +133,36 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
     triggerFileDownload(buildDataJsonString(), 'dati_gestionale.json', 'application/json;charset=utf-8');
   };
 
-  const handleDownloadAll = () => {
-    const zipBlob = createZipBlob([
-      { name: 'outlook_gestionale_app.py', content: pythonCode },
-      { name: 'crea_eseguibile_exe.bat', content: exeBuilderCode },
-      { name: 'avvia_app_windows.bat', content: batCode },
-      { name: 'requirements.txt', content: reqCode },
-      { name: 'dati_gestionale.json', content: buildDataJsonString() },
-      { name: 'README_WINDOWS.txt', content: readmeCode },
-    ]);
-    triggerFileDownload(zipBlob, 'PCCDesk_Windows_Pack.zip', 'application/zip');
+  const handleDownloadAll = async () => {
+    setDownloadingZip(true);
+    setDownloadZipNotice(null);
+    setBridgeErrorMsg(null);
+    try {
+      const result = await downloadLocalWindowsPack({
+        orders,
+        templates,
+        rules,
+        placeholders,
+        outlookSenderEmail,
+        currentYear,
+        currentQuarter,
+        testMode,
+        testRecipientEmail: effectiveTestRecipient,
+        appUrl: includeLocalWebApp ? 'http://localhost:5678/' : appUrl,
+        includeLocalWebApp,
+      });
+      setDownloadZipNotice(
+        result.webappIncluded
+          ? `Pacchetto "${result.fileName}" scaricato con App Web Locale (${result.webappFilesCount} file) + Connettore Outlook.`
+          : `Pacchetto "${result.fileName}" scaricato.`
+      );
+    } catch (err) {
+      setBridgeErrorMsg(
+        err instanceof Error ? err.message : 'Errore generazione pacchetto Windows.'
+      );
+    } finally {
+      setDownloadingZip(false);
+    }
   };
 
   const handleCheckBridge = async () => {
@@ -154,10 +178,13 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
       );
       return;
     }
+    const pairLabel = health.paired
+      ? `Outlook collegato (${health.selectedSender || 'account attivo'})`
+      : 'Da collegare la prima volta';
     setBridgeStatusMsg(
-      `Connesso a ${health.isFrozenExe ? 'PCCDesk_Outlook.exe (.EXE)' : 'Script Python'} v${health.version || '2.x'} · Modalità: ${
-        health.testMode ? 'TEST SICURO (Dry-Run)' : 'PRODUZIONE'
-      } · Account Outlook rilevati: ${health.accounts.length}`
+      `Connesso a ${health.isFrozenExe ? 'PCCDesk_Outlook.exe (.EXE)' : 'Connettore Python'} v${
+        health.version || '3.0'
+      } · ${pairLabel} · Account rilevati: ${health.accounts.length}`
     );
   };
 
@@ -211,27 +238,37 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
           <div className="space-y-1">
             <div className="flex items-center gap-2">
               <span className="text-xs uppercase tracking-wider text-blue-400 font-mono font-semibold">
-                Eseguibile Windows (.EXE) + Ponte Locale Outlook
+                Connettore Silenzioso Outlook (.EXE) · Collega 1 Volta Sola
               </span>
             </div>
             <h2 className="text-xl font-bold tracking-tight">
-              Compilatore PCCDesk_Outlook.exe &amp; Ponte Locale Outlook
+              Connettore Outlook Windows (PCCDesk_Outlook.exe v3.0)
             </h2>
             <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-              Genera il pacchetto pronto per compilare in 1 clic <code className="text-amber-300 font-mono">PCCDesk_Outlook.exe</code> su Windows tramite PyInstaller: dialoga con <strong>Microsoft Outlook</strong> aperto sul PC tramite <code className="text-blue-300 font-mono">win32com.client</code>, seleziona esattamente il mittente con <code className="text-blue-300 font-mono">SendUsingAccount</code>, calcola le date dinamiche ed esegue regolarmente bozze, invii diretti e scheduler automatico.
+              Nessuna finestra secondaria duplicata: al primo avvio <code className="text-amber-300 font-mono">PCCDesk_Outlook.exe</code> ti chiede solo di confermare il tuo account <strong>Microsoft Outlook</strong> e l&apos;avvio automatico con Windows. Da quel momento resta collegato in background vicino all&apos;orologio e apre direttamente questa identica pagina principale.
             </p>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap shrink-0">
             <button
               onClick={handleDownloadAll}
-              className="flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-slate-900 bg-blue-400 hover:bg-blue-300 rounded-lg transition shadow-xs cursor-pointer"
+              disabled={downloadingZip}
+              className="flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-slate-900 bg-blue-400 hover:bg-blue-300 rounded-lg transition shadow-xs cursor-pointer disabled:opacity-60"
             >
               <Download className="w-4 h-4" />
-              <span>Scarica Pacchetto Unico (.ZIP)</span>
+              <span>
+                {downloadingZip
+                  ? 'Preparazione pacchetto locale...'
+                  : 'Scarica Pacchetto Locale (.ZIP)'}
+              </span>
             </button>
           </div>
         </div>
+        {downloadZipNotice && (
+          <div className="mt-3 px-3 py-2 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-xs text-emerald-200 font-medium">
+            {downloadZipNotice}
+          </div>
+        )}
 
         {/* Quick steps */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-6 pt-6 border-t border-slate-800 text-xs">
@@ -241,25 +278,25 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
               <span>01. Estrai lo ZIP &amp; crea .EXE</span>
             </div>
             <p className="text-slate-300 text-[11px]">
-              Fai tasto destro su <code className="text-amber-300">PCCDesk_Windows_Pack.zip</code> → <strong>Estrai tutto</strong>, poi doppio clic su <code className="text-amber-300">crea_eseguibile_exe.bat</code> (rileva Python automaticamente).
+              Fai tasto destro su <code className="text-amber-300">PCCDesk_Windows_Pack.zip</code> → <strong>Estrai tutto</strong>, poi doppio clic su <code className="text-amber-300">crea_eseguibile_exe.bat</code> (include <code className="text-amber-300">win32gui</code> per la barra di sistema).
             </p>
           </div>
           <div className="p-3 bg-slate-800/60 rounded-lg border border-slate-700/60">
             <div className="font-bold text-emerald-400 mb-1 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>02. Operativo subito su Outlook</span>
+              <span>02. Collega Outlook una sola volta</span>
             </div>
             <p className="text-slate-300 text-[11px]">
-              L&apos;eseguibile parte in <strong>Modalità Normale</strong> pronto per bozze, invii verso i destinatari configurati e scheduler 30s (con Diagnostica e Dry-Run opzionali).
+              Solo al primo avvio scegli l&apos;account Outlook; ai successivi avvii parte silenzioso nella System Tray (con avvio automatico Windows opzionale) e apre questa interfaccia.
             </p>
           </div>
           <div className="p-3 bg-slate-800/60 rounded-lg border border-slate-700/60">
             <div className="font-bold text-blue-400 mb-1 flex items-center gap-1.5">
               <CalendarClock className="w-3.5 h-3.5" />
-              <span>03. Verifica live Ponte 127.0.0.1:5678</span>
+              <span>03. Ponte sempre attivo (127.0.0.1:5678)</span>
             </div>
             <p className="text-slate-300 text-[11px]">
-              Una volta avviato <code className="text-blue-300">PCCDesk_Outlook.exe</code> su Windows, verifica qui sotto la connessione diretta dal browser prima del passaggio in produzione.
+              Tutte le mail, i modelli e le regole configurate qui nella pagina principale usano direttamente il tuo Outlook Desktop senza ulteriori finestre.
             </p>
           </div>
         </div>
@@ -267,19 +304,59 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
 
       {/* Configurazione Test Sicuro + Account Mittente + URL Gestionale + Verifica Live Ponte */}
       <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs space-y-4">
-        <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 space-y-1.5">
-          <label className="block text-xs font-bold text-blue-950">
-            URL Interfaccia Completa (aperto automaticamente dall&apos;.EXE con grafica e impostazioni identiche a qui)
-          </label>
+        <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="block text-xs font-bold text-blue-950">
+              Modalità di Apertura del Gestionale PCC Desk
+            </label>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setIncludeLocalWebApp(true);
+                  setAppUrl('http://localhost:5678/');
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition cursor-pointer ${
+                  includeLocalWebApp
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                Locale Offline (localhost:5678)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIncludeLocalWebApp(false);
+                  if (
+                    (appUrl.includes('127.0.0.1') || appUrl.includes('localhost')) &&
+                    typeof window !== 'undefined'
+                  ) {
+                    setAppUrl(window.location.origin);
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition cursor-pointer ${
+                  !includeLocalWebApp
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                URL Web Remoto
+              </button>
+            </div>
+          </div>
           <p className="text-[11px] text-blue-800">
-            All&apos;avvio su Windows, <code className="font-mono bg-white px-1 rounded">PCCDesk_Outlook.exe</code> apre questa esatta interfaccia in finestra Desktop dedicata (via Edge/Chrome) mantenendo attivo il Ponte Outlook (<code className="font-mono bg-white px-1 rounded">127.0.0.1:5678</code>).
+            {includeLocalWebApp
+              ? 'Lo ZIP include l’intero gestionale nella cartella webapp/: lavora al 100% sul tuo PC Windows su http://localhost:5678 (compatibile con Google Drive e Firebase).'
+              : 'Apre l’URL remoto configurato mantenendo attivo il ponte silenzioso locale su 127.0.0.1:5678.'}
           </p>
           <input
             type="url"
             value={appUrl}
             onChange={(e) => setAppUrl(e.target.value)}
-            placeholder="https://..."
-            className="w-full px-3 py-2 text-xs font-mono border border-blue-200 rounded-lg bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+            disabled={includeLocalWebApp}
+            placeholder="http://localhost:5678/"
+            className="w-full px-3 py-2 text-xs font-mono border border-blue-200 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-600 focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
           />
         </div>
 
@@ -378,11 +455,14 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
                 {bridgeHealth && bridgeHealth.ok && (
                   <div className="text-[11px] text-emerald-800 flex flex-wrap gap-x-4 gap-y-1">
                     <span>Outlook COM: {bridgeHealth.outlookAvailable ? 'Pronto' : 'Non rilevato'}</span>
+                    <span>
+                      Collegamento: {bridgeHealth.paired ? `Attivo (${bridgeHealth.selectedSender || 'ok'})` : 'Primo avvio richiesto'}
+                    </span>
                     {typeof bridgeHealth.ordersCount === 'number' && (
-                      <span>Ordini caricati: {bridgeHealth.ordersCount}</span>
+                      <span>Ordini in cache: {bridgeHealth.ordersCount}</span>
                     )}
                     {typeof bridgeHealth.rulesCount === 'number' && (
-                      <span>Regole caricate: {bridgeHealth.rulesCount}</span>
+                      <span>Regole in cache: {bridgeHealth.rulesCount}</span>
                     )}
                     {bridgeHealth.accounts.length > 0 && (
                       <span>Account: {bridgeHealth.accounts.join(', ')}</span>

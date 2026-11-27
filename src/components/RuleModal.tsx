@@ -8,7 +8,7 @@ import {
   M365DispatchMode,
 } from '../types';
 import { MATERIAL_TRIGGER_CONDITION_OPTIONS } from '../utils/emailRenderer';
-import { X, Check, GitBranch, Calendar } from 'lucide-react';
+import { X, Check, GitBranch, Calendar, AlertTriangle } from 'lucide-react';
 
 interface RuleModalProps {
   isOpen: boolean;
@@ -45,7 +45,10 @@ export const RuleModal: React.FC<RuleModalProps> = ({
     totaleInvii: 0,
   });
 
+  const [formError, setFormError] = useState<string | null>(null);
+
   useEffect(() => {
+    setFormError(null);
     if (initialRule) {
       setFormData({
         ...initialRule,
@@ -84,12 +87,19 @@ export const RuleModal: React.FC<RuleModalProps> = ({
 
   if (!isOpen) return null;
 
+  const hasTemplates = templates.length > 0;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.nome || !formData.templateId) {
-      alert('Per favore inserisci il Nome della regola e seleziona un Modello.');
+    if (!hasTemplates) {
+      setFormError('Crea prima almeno un modello email nella scheda "Modelli".');
       return;
     }
+    if (!formData.nome?.trim() || !formData.templateId) {
+      setFormError('Per favore inserisci il Nome della regola e seleziona un Modello.');
+      return;
+    }
+    setFormError(null);
 
     const chosenCond = (formData.condizioneMateriale as MaterialTriggerCondition) || 'qualsiasi_mancante';
     const seqStep = formData.sequenzaStep ? Number(formData.sequenzaStep) : undefined;
@@ -145,6 +155,25 @@ export const RuleModal: React.FC<RuleModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto flex-1">
+          {!hasTemplates && (
+            <div className="p-3 bg-amber-50 border border-amber-300 rounded-lg text-xs text-amber-950 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold">Nessun modello email configurato</div>
+                <p className="text-amber-900 mt-0.5">
+                  Per creare una regola di automazione, crea o carica prima almeno un modello nella scheda <strong>Modelli</strong>.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {formError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800 font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{formError}</span>
+            </div>
+          )}
+
           {/* Nome Regola */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -167,15 +196,20 @@ export const RuleModal: React.FC<RuleModalProps> = ({
                 Modello Email da Inviare *
               </label>
               <select
+                disabled={!hasTemplates}
                 value={formData.templateId || ''}
                 onChange={(e) => setFormData({ ...formData, templateId: e.target.value })}
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white disabled:bg-slate-100"
               >
-                {templates.map((tpl) => (
-                  <option key={tpl.id} value={tpl.id}>
-                    [{tpl.categoria}] {tpl.nome}
-                  </option>
-                ))}
+                {!hasTemplates ? (
+                  <option value="">Nessun modello disponibile</option>
+                ) : (
+                  templates.map((tpl) => (
+                    <option key={tpl.id} value={tpl.id}>
+                      [{tpl.categoria}] {tpl.nome}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -515,7 +549,8 @@ export const RuleModal: React.FC<RuleModalProps> = ({
             </button>
             <button
               type="submit"
-              className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition shadow-xs cursor-pointer"
+              disabled={!hasTemplates}
+              className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition shadow-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <Check className="w-4 h-4" />
               <span>Salva Regola</span>

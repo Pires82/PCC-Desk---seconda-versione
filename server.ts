@@ -1,7 +1,9 @@
 import express from 'express';
 import type { Request, Response } from 'express';
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -509,6 +511,90 @@ async function startServer() {
       }
     }
     res.json({ ok: true });
+  });
+
+  // 7. Standalone Local WebApp Bundle (for Windows 100% local execution via http://127.0.0.1:5678)
+  interface LocalBundleFile {
+    path: string;
+    base64: string;
+  }
+  let cachedLocalBundle: LocalBundleFile[] | null = null;
+  let localBundlePromise: Promise<LocalBundleFile[]> | null = null;
+
+  async function collectBundleFiles(baseDir: string, currentDir = baseDir): Promise<LocalBundleFile[]> {
+    const entries = await fs.readdir(currentDir, { withFileTypes: true });
+    const out: LocalBundleFile[] = [];
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      const relPosix = path.relative(baseDir, fullPath).split(path.sep).join('/');
+      if (relPosix.startsWith('assets/aistudio') || entry.name === '.DS_Store') {
+        continue;
+      }
+      if (entry.isDirectory()) {
+        const nested = await collectBundleFiles(baseDir, fullPath);
+        out.push(...nested);
+      } else if (entry.isFile() && !entry.name.endsWith('.map')) {
+        const buf = await fs.readFile(fullPath);
+        out.push({
+          path: `webapp/${relPosix}`,
+          base64: buf.toString('base64'),
+        });
+      }
+    }
+    return out;
+  }
+
+  async function buildOrLoadLocalBundle(): Promise<LocalBundleFile[]> {
+    if (cachedLocalBundle) return cachedLocalBundle;
+    if (localBundlePromise) return localBundlePromise;
+
+    localBundlePromise = (async () => {
+      const prodDist = path.join(__dirname, 'dist');
+      let sourceDir = prodDist;
+      let hasProdIndex = false;
+      try {
+        await fs.access(path.join(prodDist, 'index.html'));
+        hasProdIndex = true;
+      } catch {
+        hasProdIndex = false;
+      }
+
+      if (!hasProdIndex || process.env.NODE_ENV !== 'production') {
+        const tempOutDir = path.join(os.tmpdir(), 'pccdesk-local-webapp-dist');
+        const { build: viteBuild } = await import('vite');
+        await viteBuild({
+          mode: 'production',
+          configFile: path.join(__dirname, 'vite.config.ts'),
+          logLevel: 'silent',
+          build: {
+            outDir: tempOutDir,
+            emptyOutDir: true,
+          },
+        });
+        sourceDir = tempOutDir;
+      }
+
+      const files = await collectBundleFiles(sourceDir);
+      cachedLocalBundle = files;
+      return files;
+    })();
+
+    try {
+      return await localBundlePromise;
+    } finally {
+      localBundlePromise = null;
+    }
+  }
+
+  app.get('/api/local-webapp-bundle', async (_req: Request, res: Response) => {
+    try {
+      const files = await buildOrLoadLocalBundle();
+      res.json({ ok: true, files });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Errore generazione pacchetto web locale.';
+      res.status(500).json({ ok: false, error: message });
+    }
   });
 
   const httpServer = http.createServer(app);
