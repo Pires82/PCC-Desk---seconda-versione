@@ -1,5 +1,10 @@
 import { Order, Trimestre, MaterialeDettaglio } from '../types';
-import { cleanComuneName, advanceYearRange } from './emailRenderer';
+import {
+  cleanComuneName,
+  advanceYearRange,
+  isServiceValuePurchased,
+  isScadenzeAcquistato,
+} from './emailRenderer';
 
 /**
  * Checks whether a service year string covers a specific target year.
@@ -32,26 +37,138 @@ export const checkServiceCoversYear = (serviceYearsStr?: string, targetYear?: nu
   return false;
 };
 
+const extractYearsFromString = (raw?: string): number[] => {
+  if (!raw) return [];
+  const matches = raw.match(/\b(19\d\d|20\d\d)\b/g);
+  if (!matches) return [];
+  return matches
+    .map((m) => parseInt(m, 10))
+    .filter((y) => y >= 1990 && y <= 2100);
+};
+
 /**
- * Determines target quarter for future year purchase based on acquisition month:
- * - Fra Novembre e Febbraio -> 4° Trimestre (T4_GENNAIO, al 31/12)
- * - Ad Aprile (o Marzo/Aprile) -> 1° Trimestre (T1_APRILE, al 31/03)
- * - Fra Maggio e Luglio -> 2° Trimestre (T2_LUGLIO, al 30/06)
- * - Fra Agosto e Ottobre -> 3° Trimestre (T3_OTTOBRE, al 30/09)
+ * Extracts the highest ordered service year across Allineamento / Scadenze (and Arretrati fallback).
+ * E.g. "2014 - 2025" -> 2025; "2026 - 2028" -> 2028.
+ */
+export const extractMaxOrderedYear = (order: Partial<Order>): number | null => {
+  const candidates: number[] = [];
+  if (isServiceValuePurchased(order.anniAllineare)) {
+    candidates.push(...extractYearsFromString(order.anniAllineare));
+  }
+  if (isScadenzeAcquistato(order) && isServiceValuePurchased(order.anniScadenze)) {
+    candidates.push(...extractYearsFromString(order.anniScadenze));
+  }
+  if (candidates.length === 0) {
+    candidates.push(...extractYearsFromString(order.anniArretrati));
+    candidates.push(...extractYearsFromString(order.costiServizi?.anniArretratiCosto));
+  }
+  if (candidates.length === 0) return null;
+  return Math.max(...candidates);
+};
+
+export const isOrderFinishedForRollover = (order: Partial<Order>): boolean => {
+  return Boolean(
+    order.finito === 'Sì' ||
+      order.rigaCompletata ||
+      order.rigaStato === 'Completato' ||
+      order.stato === 'Completato' ||
+      order.rigaAnnullata ||
+      order.rigaStato === 'Annullato' ||
+      order.stato === 'Annullato'
+  );
+};
+
+/**
+ * Determines whether an order should carry over into (newYear, newQuarter) from sourceYear:
+ * - Orders whose purchased years cover newYear always carry over across quarters/years.
+ * - Arrears-only orders (e.g. 2014-2025 worked during 2026) stop carrying over as soon as they
+ *   are marked finished (Finito = Sì / Completato / Annullato), both at quarter rollover and year rollover.
+ * - Unfinished arrears-only orders keep carrying over until finished.
+ */
+export const shouldOrderRollOver = (
+  orig: Order,
+  newYear: number,
+  _newQuarter: Trimestre,
+  sourceYear: number,
+  existingOrders?: Order[]
+): boolean => {
+  if (orig.cestinato) return false;
+  if (orig.rigaAnnullata || orig.rigaStato === 'Annullato' || orig.stato === 'Annullato') {
+    return false;
+  }
+
+  const coversNewYear =
+    checkServiceCoversYear(orig.anniAllineare, newYear) ||
+    checkServiceCoversYear(orig.anniScadenze, newYear);
+
+  if (coversNewYear) {
+    return true;
+  }
+
+  const isFinished = isOrderFinishedForRollover(orig);
+  if (isFinished) {
+    return false;
+  }
+
+  const isNewYear = newYear !== sourceYear;
+  if (!isNewYear) {
+    return true;
+  }
+
+  const maxOrderedYear = extractMaxOrderedYear(orig);
+  const isArrearsOnlyInSource = maxOrderedYear !== null && maxOrderedYear < sourceYear;
+
+  if (isArrearsOnlyInSource) {
+    if (existingOrders) {
+      const normName = cleanComuneName(orig.nomeComune).toLowerCase();
+      const alreadyInNewYear = existingOrders.some(
+        (o) =>
+          !o.cestinato &&
+          o.annoCompetenza === newYear &&
+          cleanComuneName(o.nomeComune).toLowerCase() === normName
+      );
+      if (alreadyInNewYear) return false;
+    }
+    return true;
+  }
+
+  return false;
+};
+
+export const getLastDayOfFebruary = (year: number): number => {
+  return new Date(year, 2, 0).getDate();
+};
+
+/**
+ * Calcola automaticamente trimestre e finestra di acquisto dalla data di inserimento ordine:
+ * - 1° trimestre (T1_APRILE): dal 01/01 al 30/04
+ * - 2° trimestre (T2_LUGLIO): dal 01/05 al 31/07
+ * - 3° trimestre (T3_OTTOBRE): dal 01/08 al 31/10
+ * - 4° trimestre (T4_GENNAIO): dal 01/11 dell'anno all'ultimo giorno di febbraio dell'anno successivo (28 o 29)
+ *
+ * Se viene passato `referenceYear` (es. anno di competenza dell'ordine), gennaio/febbraio
+ * dell'anno `referenceYear + 1` ricadono nel 4° trimestre di `referenceYear`.
  */
 export const inferPeriodFromOrderDate = (
-  dateStr?: string
-): { trimestre: Trimestre; annoCompetenza: number; meseAcquistoLabel: string } | null => {
+  dateStr?: string,
+  referenceYear?: number
+): {
+  trimestre: Trimestre;
+  annoCompetenza: number;
+  meseAcquistoLabel: string;
+  finestraDescrizione: string;
+  trimestreNumero: 1 | 2 | 3 | 4;
+} | null => {
   if (!dateStr) return null;
   let year: number | null = null;
   let month: number | null = null;
 
-  const isoMatch = dateStr.match(/^(\d{4})-(\d{2})(?:-\d{2})?/);
+  const isoMatch = dateStr.trim().match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?/);
   if (isoMatch) {
     year = parseInt(isoMatch[1], 10);
     month = parseInt(isoMatch[2], 10);
   } else {
-    const itMatch = dateStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    const itMatch = dateStr.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
     if (itMatch) {
       month = parseInt(itMatch[2], 10);
       year = parseInt(itMatch[3], 10);
@@ -61,46 +178,126 @@ export const inferPeriodFromOrderDate = (
   if (!year || !month || month < 1 || month > 12) return null;
 
   if (month >= 11) {
-    return { trimestre: 'T4_GENNAIO', annoCompetenza: year, meseAcquistoLabel: 'Novembre - Febbraio' };
+    const nextYear = year + 1;
+    const lastFeb = getLastDayOfFebruary(nextYear);
+    return {
+      trimestre: 'T4_GENNAIO',
+      annoCompetenza: year,
+      trimestreNumero: 4,
+      meseAcquistoLabel: `01/11 - ${lastFeb}/02 (4° Trimestre)`,
+      finestraDescrizione: `01/11/${year} - ${lastFeb}/02/${nextYear}`,
+    };
   }
+
   if (month <= 2) {
-    return { trimestre: 'T4_GENNAIO', annoCompetenza: year - 1, meseAcquistoLabel: 'Novembre - Febbraio' };
+    if (referenceYear !== undefined && year === referenceYear + 1) {
+      const lastFeb = getLastDayOfFebruary(year);
+      return {
+        trimestre: 'T4_GENNAIO',
+        annoCompetenza: referenceYear,
+        trimestreNumero: 4,
+        meseAcquistoLabel: `01/11 - ${lastFeb}/02 (4° Trimestre)`,
+        finestraDescrizione: `01/11/${referenceYear} - ${lastFeb}/02/${year}`,
+      };
+    }
+    return {
+      trimestre: 'T1_APRILE',
+      annoCompetenza: year,
+      trimestreNumero: 1,
+      meseAcquistoLabel: '01/01 - 30/04 (1° Trimestre)',
+      finestraDescrizione: `01/01/${year} - 30/04/${year}`,
+    };
   }
+
   if (month >= 3 && month <= 4) {
-    return { trimestre: 'T1_APRILE', annoCompetenza: year, meseAcquistoLabel: 'Aprile' };
+    return {
+      trimestre: 'T1_APRILE',
+      annoCompetenza: year,
+      trimestreNumero: 1,
+      meseAcquistoLabel: '01/01 - 30/04 (1° Trimestre)',
+      finestraDescrizione: `01/01/${year} - 30/04/${year}`,
+    };
   }
+
   if (month >= 5 && month <= 7) {
-    return { trimestre: 'T2_LUGLIO', annoCompetenza: year, meseAcquistoLabel: 'Maggio - Luglio' };
+    return {
+      trimestre: 'T2_LUGLIO',
+      annoCompetenza: year,
+      trimestreNumero: 2,
+      meseAcquistoLabel: '01/05 - 31/07 (2° Trimestre)',
+      finestraDescrizione: `01/05/${year} - 31/07/${year}`,
+    };
   }
-  return { trimestre: 'T3_OTTOBRE', annoCompetenza: year, meseAcquistoLabel: 'Agosto - Ottobre' };
+
+  return {
+    trimestre: 'T3_OTTOBRE',
+    annoCompetenza: year,
+    trimestreNumero: 3,
+    meseAcquistoLabel: '01/08 - 31/10 (3° Trimestre)',
+    finestraDescrizione: `01/08/${year} - 31/10/${year}`,
+  };
 };
 
-export const determineTargetQuarterFromAcquisition = (monthOrDate?: string): Trimestre => {
+export const determineTargetQuarterFromAcquisition = (
+  monthOrDate?: string,
+  referenceYear?: number
+): Trimestre => {
   if (!monthOrDate) {
-    // Default to current calendar month
-    const curMonth = new Date().getMonth() + 1; // 1 - 12
-    if (curMonth >= 11 || curMonth <= 2) return 'T4_GENNAIO';
-    if (curMonth >= 3 && curMonth <= 4) return 'T1_APRILE';
-    if (curMonth >= 5 && curMonth <= 7) return 'T2_LUGLIO';
+    const curMonth = new Date().getMonth() + 1;
+    if (curMonth >= 11) return 'T4_GENNAIO';
+    if (curMonth <= 4) return 'T1_APRILE';
+    if (curMonth <= 7) return 'T2_LUGLIO';
     return 'T3_OTTOBRE';
   }
 
-  const inferred = inferPeriodFromOrderDate(monthOrDate);
+  const inferred = inferPeriodFromOrderDate(monthOrDate, referenceYear);
   if (inferred) {
     return inferred.trimestre;
   }
 
   const str = monthOrDate.toLowerCase();
-  if (str.includes('nov') || str.includes('dic') || str.includes('gen') || str.includes('feb') || str.includes('quarto') || str.includes('t4')) {
+  if (
+    str.includes('4° trimestre') ||
+    str.includes('01/11') ||
+    str.includes('nov') ||
+    str.includes('dic') ||
+    str.includes('quarto') ||
+    str.includes('t4')
+  ) {
     return 'T4_GENNAIO';
   }
-  if (str.includes('apr') || str.includes('mar') || str.includes('primo') || str.includes('t1')) {
+  if (
+    str.includes('1° trimestre') ||
+    str.includes('01/01 - 30/04') ||
+    str.includes('apr') ||
+    str.includes('mar') ||
+    str.includes('gen') ||
+    str.includes('feb') ||
+    str.includes('primo') ||
+    str.includes('t1')
+  ) {
     return 'T1_APRILE';
   }
-  if (str.includes('mag') || str.includes('giu') || str.includes('lug') || str.includes('secondo') || str.includes('t2')) {
+  if (
+    str.includes('2° trimestre') ||
+    str.includes('01/05 - 31/07') ||
+    str.includes('mag') ||
+    str.includes('giu') ||
+    str.includes('lug') ||
+    str.includes('secondo') ||
+    str.includes('t2')
+  ) {
     return 'T2_LUGLIO';
   }
-  if (str.includes('ago') || str.includes('set') || str.includes('ott') || str.includes('terzo') || str.includes('t3')) {
+  if (
+    str.includes('3° trimestre') ||
+    str.includes('01/08 - 31/10') ||
+    str.includes('ago') ||
+    str.includes('set') ||
+    str.includes('ott') ||
+    str.includes('terzo') ||
+    str.includes('t3')
+  ) {
     return 'T3_OTTOBRE';
   }
 
@@ -321,12 +518,7 @@ export const prepareNonDestructiveRolloverOrders = (params: {
   const dedupedSource: Order[] = [];
   const seenSourceNames = new Set<string>();
   for (const orig of ordersToRollover) {
-    if (orig.cestinato) continue;
-    if (
-      isNewYear &&
-      !checkServiceCoversYear(orig.anniAllineare, newYear) &&
-      !checkServiceCoversYear(orig.anniScadenze, newYear)
-    ) {
+    if (!shouldOrderRollOver(orig, newYear, newQuarter, sourceYear, existingOrders)) {
       continue;
     }
     const normName = cleanComuneName(orig.nomeComune).toLowerCase();
@@ -359,9 +551,18 @@ export const prepareNonDestructiveRolloverOrders = (params: {
     existingTargetComuni.add(normName);
     const cleanId = allocateNextPeriodOrderId(seqState);
 
+    const maxOrderedYear = extractMaxOrderedYear(orig);
+    const isUnfinishedArrearsCarryover =
+      isNewYear &&
+      maxOrderedYear !== null &&
+      maxOrderedYear < sourceYear &&
+      !isOrderFinishedForRollover(orig);
+
     let updatedAnniAllineare = isNewYear
       ? checkServiceCoversYear(orig.anniAllineare, newYear)
         ? advanceYearRange(orig.anniAllineare, newYear)
+        : isUnfinishedArrearsCarryover
+        ? orig.anniAllineare
         : '-'
       : orig.anniAllineare;
 
@@ -375,8 +576,14 @@ export const prepareNonDestructiveRolloverOrders = (params: {
     const updatedAnniScadenze = isNewYear
       ? checkServiceCoversYear(orig.anniScadenze, newYear)
         ? advanceYearRange(orig.anniScadenze, newYear)
+        : isUnfinishedArrearsCarryover
+        ? orig.anniScadenze || 'Non acquistato'
         : 'Non acquistato'
       : orig.anniScadenze || updatedAnniAllineare;
+
+    const keepsScadenze =
+      checkServiceCoversYear(orig.anniScadenze, newYear) ||
+      (isUnfinishedArrearsCarryover && isScadenzeAcquistato(orig));
 
     createdOrders.push({
       id: cleanId,
@@ -386,15 +593,21 @@ export const prepareNonDestructiveRolloverOrders = (params: {
       annoCompetenza: newYear,
       trimestre: newQuarter,
       servizioScadenze: {
-        acquistato: checkServiceCoversYear(orig.anniScadenze, newYear) ? 'Sì' : 'No',
+        acquistato: keepsScadenze ? 'Sì' : 'No',
         completato: 'No',
       },
       credenziali: { ...orig.credenziali },
       referenti: orig.referenti ? orig.referenti.map((r) => ({ ...r })) : [],
       emails: orig.emails ? [...orig.emails] : [],
       telefoni: orig.telefoni ? orig.telefoni.map((t) => ({ ...t })) : [],
-      altriServizi: !isNewYear && orig.altriServizi ? orig.altriServizi.map((s) => ({ ...s })) : [],
-      costiServizi: !isNewYear && orig.costiServizi ? { ...orig.costiServizi } : undefined,
+      altriServizi:
+        (!isNewYear || isUnfinishedArrearsCarryover) && orig.altriServizi
+          ? orig.altriServizi.map((s) => ({ ...s }))
+          : [],
+      costiServizi:
+        (!isNewYear || isUnfinishedArrearsCarryover) && orig.costiServizi
+          ? { ...orig.costiServizi }
+          : undefined,
       materiale: createCleanMaterial(),
       dataOraAttivazione: undefined,
       fattoStepPrecedente: 'No',

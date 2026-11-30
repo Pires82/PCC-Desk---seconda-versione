@@ -414,9 +414,9 @@ export const GuideTab: React.FC<GuideTabProps> = ({
             'Nella scheda "Statistiche Globali" filtri per anno e codice servizio (Arretrati 850252, Allineamento 850354, Scadenze 850244, Altri servizi 850399), controlli importi fatturati vs da fatturare ed esporti il report completo in PDF o Excel multi-foglio.',
         },
         {
-          titolo: 'Sicurezza, Passpartout birredda@gmail.com & Scorciatoie Desktop',
+          titolo: 'Sicurezza, Passepartout birredda@gmail.com & Scorciatoie Desktop',
           dettaglio:
-            'Dal tasto "Sicurezza" gestisci password di accesso, lista email autorizzate al workspace condiviso, passpartout di emergenza riservato a birredda@gmail.com e blocco totale. Usa Ctrl+K per cercare subito qualsiasi Comune o comando, Ctrl+Z per annullare in Ordini, o "Installa App" per usare PCC Desk come app desktop.',
+            'Dal tasto "Password & Passepartout" gestisci password di accesso, lista email autorizzate al workspace condiviso, passepartout di emergenza e blocco totale. Usa Ctrl+K per cercare subito qualsiasi Comune o comando, Ctrl+Z per annullare in Ordini, o "Installa App" per usare PCC Desk come app desktop.',
         },
       ],
       suggerimentoPratico:

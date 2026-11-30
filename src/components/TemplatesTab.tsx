@@ -661,7 +661,7 @@ Ufficio Gestione Servizi`;
     setConfirmRestoreDefaults(false);
   };
 
-  const DYNAMIC_DATE_PH_IDS = ['PH-23', 'PH-24', 'PH-25', 'PH-26', 'PH-27', 'PH-28', 'PH-29', 'PH-30'];
+  const DYNAMIC_DATE_PH_IDS = ['PH-23', 'PH-24', 'PH-25', 'PH-26', 'PH-27', 'PH-28', 'PH-29', 'PH-30', 'PH-56'];
   const missingDynamicPlaceholders = DEFAULT_PLACEHOLDERS.filter(
     (defPh) => DYNAMIC_DATE_PH_IDS.includes(defPh.id) && !placeholders.some((p) => p.tag === defPh.tag)
   );
@@ -1482,6 +1482,8 @@ Ufficio Gestione Servizi`;
                             '{{comune_di}}',
                             '{{anni_allineare}}',
                             '{{anni_scadenze}}',
+                            '{{anno_corrente}}',
+                            '{{anno_competenza}}',
                             '{{gestionale}}',
                             '{{data_non_pagate}}',
                             '{{periodo_003}}',

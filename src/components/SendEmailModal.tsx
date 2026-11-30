@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Order, EmailTemplate, EmailLog, PlaceholderDefinition } from '../types';
+import { Order, EmailTemplate, EmailLog, PlaceholderDefinition, TemplateCategoria } from '../types';
 import {
   renderEmail,
   downloadAsEml,
@@ -41,6 +41,7 @@ interface SendEmailModalProps {
   onChangeOutlookSenderEmail?: (email: string) => void;
   onLogSent: (log: EmailLog, targetOrderId?: string) => void;
   onUpdateOrderActivation?: (order: Order, timestamp: string) => void;
+  preferredCategory?: TemplateCategoria;
 }
 
 export const SendEmailModal: React.FC<SendEmailModalProps> = ({
@@ -53,6 +54,7 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
   onChangeOutlookSenderEmail,
   onLogSent,
   onUpdateOrderActivation,
+  preferredCategory,
 }) => {
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
     templates[0]?.id || ''
@@ -82,12 +84,30 @@ export const SendEmailModal: React.FC<SendEmailModalProps> = ({
   }, [isOpen]);
 
   useEffect(() => {
+    if (!isOpen) return;
     if (templates.length === 0) {
-      if (selectedTemplateId !== '') setSelectedTemplateId('');
-    } else if (!templates.some((t) => t.id === selectedTemplateId)) {
+      setSelectedTemplateId('');
+      return;
+    }
+    if (preferredCategory) {
+      const matched =
+        templates.find((t) => t.categoria === preferredCategory) ||
+        (preferredCategory === 'Avvio'
+          ? templates.find(
+              (t) =>
+                t.nome.toLowerCase().includes('avvio') ||
+                t.nome.toLowerCase().includes('attivaz')
+            )
+          : undefined);
+      if (matched) {
+        setSelectedTemplateId(matched.id);
+        return;
+      }
+    }
+    if (!templates.some((t) => t.id === selectedTemplateId)) {
       setSelectedTemplateId(templates[0].id);
     }
-  }, [templates, selectedTemplateId, isOpen]);
+  }, [templates, selectedTemplateId, isOpen, preferredCategory, order?.id]);
 
   if (!isOpen || !order) return null;
 

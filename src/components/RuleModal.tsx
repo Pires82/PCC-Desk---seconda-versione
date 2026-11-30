@@ -117,7 +117,12 @@ export const RuleModal: React.FC<RuleModalProps> = ({
       giorniOffset: formData.giorniOffset !== undefined ? Number(formData.giorniOffset) : undefined,
       oraRicorrente: formData.oraRicorrente,
       giornoSettimana: formData.giornoSettimana,
-      soloMaterialeNonInviato: chosenCond !== 'tutti' && chosenCond !== 'materiale_completo',
+      soloMaterialeNonInviato:
+        chosenCond !== 'tutti' &&
+        chosenCond !== 'materiale_completo' &&
+        chosenCond !== 'acquistato_scadenze' &&
+        chosenCond !== 'acquistato_allineamento' &&
+        chosenCond !== 'acquistato_altri_servizi',
       condizioneMateriale: chosenCond,
       filtroStato: formData.filtroStato || 'Tutti',
       comuniSpecifici: initialRule?.comuniSpecifici,
@@ -476,7 +481,12 @@ export const RuleModal: React.FC<RuleModalProps> = ({
                   setFormData({
                     ...formData,
                     condizioneMateriale: val,
-                    soloMaterialeNonInviato: val !== 'tutti' && val !== 'materiale_completo',
+                    soloMaterialeNonInviato:
+                      val !== 'tutti' &&
+                      val !== 'materiale_completo' &&
+                      val !== 'acquistato_scadenze' &&
+                      val !== 'acquistato_allineamento' &&
+                      val !== 'acquistato_altri_servizi',
                   });
                 }}
                 className="w-full px-2.5 py-1.5 text-xs font-semibold border border-indigo-300 rounded-md bg-white text-slate-900"

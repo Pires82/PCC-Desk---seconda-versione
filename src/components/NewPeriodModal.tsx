@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Order, Trimestre, TRIMESTRI } from '../types';
 import { cleanComuneName, advanceYearRange } from '../utils/emailRenderer';
+import { checkServiceCoversYear, shouldOrderRollOver } from '../utils/rolloverEngine';
 import { X, Calendar, Check, ArrowRight, RefreshCw, AlertCircle, Shield } from 'lucide-react';
 
 interface NewPeriodModalProps {
@@ -40,26 +41,13 @@ export const NewPeriodModal: React.FC<NewPeriodModalProps> = ({
     return cleanComuneName(a.nomeComune).localeCompare(cleanComuneName(b.nomeComune), 'it', { sensitivity: 'base' });
   });
 
-  // Function to check if an order covers targetYear
-  const checkCoversYear = (anniStr: string, y: number): boolean => {
-    if (!anniStr) return false;
-    if (anniStr.includes(String(y))) return true;
+  const [selectionError, setSelectionError] = useState<string | null>(null);
 
-    // Check ranges like "2026 - 2028"
-    const match = anniStr.match(/(\d{4})\s*-\s*(\d{4})/);
-    if (match) {
-      const start = parseInt(match[1], 10);
-      const end = parseInt(match[2], 10);
-      if (y >= start && y <= end) return true;
-    }
-    return false;
-  };
-
-  // Pre-select orders that cover targetYear or all if next quarter
+  // Pre-select orders eligible for targetYear/targetQuarter
   const [selectedOrderIds, setSelectedOrderIds] = useState<Record<string, boolean>>(() => {
     const map: Record<string, boolean> = {};
     uniqueOrders.forEach((o) => {
-      map[o.id] = checkCoversYear(o.anniAllineare, currentYear + 1);
+      map[o.id] = shouldOrderRollOver(o, currentYear + 1, 'T1_APRILE', currentYear, orders);
     });
     return map;
   });
@@ -68,29 +56,32 @@ export const NewPeriodModal: React.FC<NewPeriodModalProps> = ({
 
   const handleTypeChange = (type: 'new_year' | 'next_quarter') => {
     setCreationType(type);
+    setSelectionError(null);
     if (type === 'next_quarter') {
-      setTargetYear(currentYear);
-      // Pick next quarter
-      if (currentQuarter === 'T1_APRILE') setTargetQuarter('T2_LUGLIO');
-      else if (currentQuarter === 'T2_LUGLIO') setTargetQuarter('T3_OTTOBRE');
-      else if (currentQuarter === 'T3_OTTOBRE') setTargetQuarter('T4_GENNAIO');
+      let nextYr = currentYear;
+      let nextQ: Trimestre = 'T2_LUGLIO';
+      if (currentQuarter === 'T1_APRILE') nextQ = 'T2_LUGLIO';
+      else if (currentQuarter === 'T2_LUGLIO') nextQ = 'T3_OTTOBRE';
+      else if (currentQuarter === 'T3_OTTOBRE') nextQ = 'T4_GENNAIO';
       else {
-        setTargetYear(currentYear + 1);
-        setTargetQuarter('T1_APRILE');
+        nextYr = currentYear + 1;
+        nextQ = 'T1_APRILE';
       }
-      // Pre-select all current active orders for next quarter
+      setTargetYear(nextYr);
+      setTargetQuarter(nextQ);
+
       const map: Record<string, boolean> = {};
       uniqueOrders.forEach((o) => {
-        map[o.id] = true;
+        map[o.id] = shouldOrderRollOver(o, nextYr, nextQ, currentYear, orders);
       });
       setSelectedOrderIds(map);
     } else {
-      setTargetYear(currentYear + 1);
+      const nextYr = currentYear + 1;
+      setTargetYear(nextYr);
       setTargetQuarter('T1_APRILE');
-      // Pre-select only those that cover targetYear
       const map: Record<string, boolean> = {};
       uniqueOrders.forEach((o) => {
-        map[o.id] = checkCoversYear(o.anniAllineare, currentYear + 1);
+        map[o.id] = shouldOrderRollOver(o, nextYr, 'T1_APRILE', currentYear, orders);
       });
       setSelectedOrderIds(map);
     }
@@ -98,19 +89,21 @@ export const NewPeriodModal: React.FC<NewPeriodModalProps> = ({
 
   const handleTargetYearChange = (yr: number) => {
     setTargetYear(yr);
-    // Recalculate pre-selections
+    setSelectionError(null);
     const map: Record<string, boolean> = {};
     uniqueOrders.forEach((o) => {
-      map[o.id] = checkCoversYear(o.anniAllineare, yr);
+      map[o.id] = shouldOrderRollOver(o, yr, targetQuarter, currentYear, orders);
     });
     setSelectedOrderIds(map);
   };
 
   const toggleSelectOrder = (id: string) => {
+    setSelectionError(null);
     setSelectedOrderIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const handleSelectAll = (check: boolean) => {
+    setSelectionError(null);
     const map: Record<string, boolean> = {};
     uniqueOrders.forEach((o) => {
       map[o.id] = check;
@@ -121,7 +114,7 @@ export const NewPeriodModal: React.FC<NewPeriodModalProps> = ({
   const handleGenerate = () => {
     const selectedOrders = uniqueOrders.filter((o) => selectedOrderIds[o.id]);
     if (selectedOrders.length === 0) {
-      alert('Seleziona almeno un comune da includere nel nuovo foglio.');
+      setSelectionError('Seleziona almeno un comune da includere nel nuovo foglio.');
       return;
     }
 
@@ -244,6 +237,12 @@ export const NewPeriodModal: React.FC<NewPeriodModalProps> = ({
           </div>
 
           {/* Comuni list with selection */}
+          {selectionError && (
+            <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-rose-800 text-[11px] font-semibold flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{selectionError}</span>
+            </div>
+          )}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="font-bold text-slate-800">
@@ -270,7 +269,9 @@ export const NewPeriodModal: React.FC<NewPeriodModalProps> = ({
 
             <div className="border border-slate-200 rounded-lg max-h-56 overflow-y-auto divide-y divide-slate-100">
               {uniqueOrders.map((o) => {
-                const covers = checkCoversYear(o.anniAllineare, targetYear);
+                const coversAll = checkServiceCoversYear(o.anniAllineare, targetYear);
+                const coversScad = checkServiceCoversYear(o.anniScadenze, targetYear);
+                const covers = coversAll || coversScad;
                 const isChecked = Boolean(selectedOrderIds[o.id]);
                 const cleanNameLower = cleanComuneName(o.nomeComune).toLowerCase();
                 const alreadyExistsInTarget = orders.some(
@@ -296,10 +297,13 @@ export const NewPeriodModal: React.FC<NewPeriodModalProps> = ({
                       <div>
                         <div className="font-bold text-slate-900">{o.nomeComune}</div>
                         <div className="text-[11px] text-slate-500 font-mono flex items-center gap-1.5 flex-wrap">
-                          <span>Anni: {o.anniAllineare}</span>
+                          <span>Anni: {coversAll || o.anniAllineare !== '-' ? o.anniAllineare : o.anniScadenze}</span>
                           {targetYear !== currentYear && covers && (
                             <span className="text-blue-700 font-bold bg-blue-50 px-1.5 py-0.2 rounded border border-blue-200">
-                              ➜ Diventa nel {targetYear}: {advanceYearRange(o.anniAllineare, targetYear)}
+                              ➜ Diventa nel {targetYear}:{' '}
+                              {coversAll
+                                ? advanceYearRange(o.anniAllineare, targetYear)
+                                : advanceYearRange(o.anniScadenze, targetYear)}
                             </span>
                           )}
                         </div>

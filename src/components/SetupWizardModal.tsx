@@ -2,13 +2,12 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Trimestre,
   TRIMESTRI,
-  SecurityConfig,
   WorkspaceContext,
   EmailTemplate,
   AutomationRule,
   PlaceholderDefinition,
 } from '../types';
-import { sha256Hex, MASTER_ADMIN_EMAIL } from '../utils/security';
+import { MASTER_ADMIN_EMAIL } from '../utils/security';
 import {
   ACTIVE_FIREBASE_INFO,
   FirebaseRuntimeConfig,
@@ -27,17 +26,13 @@ import {
   Calendar,
   Cloud,
   Mail,
-  Shield,
   CheckCircle2,
   ArrowRight,
   ArrowLeft,
   Sparkles,
   FileSpreadsheet,
   FolderSync,
-  Eye,
-  EyeOff,
   Building2,
-  Lock,
   Check,
   Database,
   Flame,
@@ -49,7 +44,6 @@ import {
   Users,
   Plug,
   Laptop,
-  KeyRound,
 } from 'lucide-react';
 
 export type InitialDataChoice = 'keep_current' | 'empty_sheet' | 'import_excel';
@@ -69,13 +63,9 @@ interface SetupWizardModalProps {
   sharedWorkEmail?: string;
   driveTargetsCount: number;
   outlookSenderEmail: string;
-  securityConfig: SecurityConfig;
   onCloudSignIn: () => Promise<void> | void;
   onSaveSharedWorkEmail?: (email: string) => Promise<void> | void;
   onOpenDriveSync: () => void;
-  onOpenSecurityModal: () => void;
-  onOpenPythonTab?: (outlookEmail?: string) => void;
-  onSaveSecurityConfig: (next: SecurityConfig, lockCurrentSession?: boolean) => void;
   onCompleteSetup: (options: {
     year: number;
     quarter: Trimestre;
@@ -90,7 +80,7 @@ const STEPS = [
   { id: 1, title: 'Utenza Email *', icon: Mail },
   { id: 2, title: 'Firebase Cloud', icon: Flame },
   { id: 3, title: 'Drive & Excel', icon: FolderSync },
-  { id: 4, title: 'Password & Fine', icon: Shield },
+  { id: 4, title: 'Periodo & Fine', icon: Calendar },
 ] as const;
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -110,13 +100,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   sharedWorkEmail = '',
   driveTargetsCount,
   outlookSenderEmail,
-  securityConfig,
   onCloudSignIn,
   onSaveSharedWorkEmail,
   onOpenDriveSync,
-  onOpenSecurityModal,
-  onOpenPythonTab,
-  onSaveSecurityConfig,
   onCompleteSetup,
 }) => {
   const [step, setStep] = useState<number>(1);
@@ -153,20 +139,10 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     null
   );
 
-  // Step 4: Period, Data, Program Password & Passepartout
+  // Step 4: Period & Data
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
   const [selectedQuarter, setSelectedQuarter] = useState<Trimestre>(currentQuarter);
   const [dataChoice, setDataChoice] = useState<InitialDataChoice>('empty_sheet');
-  const [enableAccessPwd, setEnableAccessPwd] = useState<boolean>(
-    securityConfig.accessPasswordEnabled
-  );
-  const [newPwd, setNewPwd] = useState('');
-  const [confirmPwd, setConfirmPwd] = useState('');
-  const [showPwd, setShowPwd] = useState(false);
-  const [newPassepartout, setNewPassepartout] = useState('');
-  const [confirmPassepartout, setConfirmPassepartout] = useState('');
-  const [showPassepartout, setShowPassepartout] = useState(false);
-  const [pwdError, setPwdError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   const trimmedEmail = emailInput.trim();
@@ -200,13 +176,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       setPairNotice(null);
       setWorkEmailInput(sharedWorkEmail);
       setShareNotice(null);
-      setEnableAccessPwd(securityConfig.accessPasswordEnabled);
-      setNewPwd('');
-      setConfirmPwd('');
-      setNewPassepartout('');
-      setConfirmPassepartout('');
-      setShowPassepartout(false);
-      setPwdError(null);
       setIsSaving(false);
       setFbCheckState('idle');
       setFbConfigNotice(null);
@@ -233,7 +202,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     ordersCount,
     outlookSenderEmail,
     sharedWorkEmail,
-    securityConfig.accessPasswordEnabled,
     handleCheckOutlookBridge,
   ]);
 
@@ -429,69 +397,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       setEmailError("Inserisci un indirizzo email valido per l'invio delle mail prima di completare.");
       return;
     }
-    setPwdError(null);
-
-    if (enableAccessPwd && !securityConfig.accessPasswordHash) {
-      if (newPwd.trim().length < 4) {
-        setPwdError('Inserisci una password di almeno 4 caratteri oppure disattiva la protezione.');
-        return;
-      }
-      if (newPwd.trim() !== confirmPwd.trim()) {
-        setPwdError('Le due password inserite non coincidono.');
-        return;
-      }
-    }
-
-    if (enableAccessPwd && newPwd.trim().length > 0) {
-      if (newPwd.trim().length < 4) {
-        setPwdError('La nuova password deve avere almeno 4 caratteri.');
-        return;
-      }
-      if (newPwd.trim() !== confirmPwd.trim()) {
-        setPwdError('Le due password inserite non coincidono.');
-        return;
-      }
-    }
-
-    if (newPassepartout.trim().length > 0 || confirmPassepartout.trim().length > 0) {
-      if (newPassepartout.trim().length < 4) {
-        setPwdError('Il Passpartout deve avere almeno 4 caratteri.');
-        return;
-      }
-      if (newPassepartout.trim() !== confirmPassepartout.trim()) {
-        setPwdError('I due Passpartout inseriti non coincidono.');
-        return;
-      }
-    }
 
     setIsSaving(true);
     try {
-      const hasAccessChange =
-        enableAccessPwd !== securityConfig.accessPasswordEnabled || newPwd.trim().length >= 4;
-      const hasPassepartoutChange = newPassepartout.trim().length >= 4;
-
-      if (hasAccessChange || hasPassepartoutChange) {
-        const nextHash =
-          newPwd.trim().length >= 4
-            ? await sha256Hex(newPwd)
-            : securityConfig.accessPasswordHash;
-        const nextPassepartoutHash = hasPassepartoutChange
-          ? await sha256Hex(newPassepartout)
-          : securityConfig.passepartoutHash;
-
-        onSaveSecurityConfig(
-          {
-            ...securityConfig,
-            accessPasswordEnabled: enableAccessPwd,
-            accessPasswordHash: nextHash,
-            passepartoutHash: nextPassepartoutHash,
-            updatedAt: new Date().toISOString(),
-            updatedBy: cloudUserEmail || 'Configurazione guidata',
-          },
-          false
-        );
-      }
-
       if (bridgeCheck.status === 'connected') {
         await pairOutlookBridge({
           senderEmail: trimmedEmail,
@@ -526,7 +434,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 Configurazione Guidata Generale — PCC Desk
               </h2>
               <p className="text-xs text-blue-200/90">
-                Inserisci l&apos;utenza email obbligatoria per l&apos;invio e, se desideri, collega Firebase, Drive e sicurezza.
+                Inserisci l&apos;utenza email obbligatoria per l&apos;invio e, se desideri, collega Firebase o Drive.
               </p>
             </div>
           </div>
@@ -600,7 +508,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
           {/* STEP 1: Download Local Pack Immediately OR Configure Email & Outlook Connector */}
           {step === 1 && (
             <div className="space-y-4">
-              {typeof window !== 'undefined' && window.location?.port === '5678' ? (
+              {typeof window !== 'undefined' && window.location?.port === '5678' && (
                 <div className="px-3.5 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 font-semibold">
                     <Laptop className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -617,13 +525,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                       Passa a http://localhost:5678 (per Drive/Firebase)
                     </button>
                   )}
-                </div>
-              ) : (
-                <div className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/70 text-xs text-indigo-950 flex items-start gap-2.5">
-                  <Lock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
-                  <div className="leading-relaxed">
-                    <strong>Vuoi lavorare in locale sul tuo PC?</strong> Completa prima questa configurazione (inserisci qui l&apos;email e imposta <strong>Password e Passpartout</strong> nello Step 4): potrai poi scaricare il pacchetto <strong>.ZIP</strong> nella sezione separata <strong>«Scarica App (.ZIP)»</strong>, riservata a chi possiede il Passpartout.
-                  </div>
                 </div>
               )}
 
@@ -670,7 +571,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     </p>
                   ) : !isEmailValid ? (
                     <p className="text-[11px] text-slate-500 mt-1.5">
-                      Obbligatorio solo se vuoi usare il gestionale in questa finestra; per scaricare lo ZIP qui sopra puoi lasciarlo vuoto.
+                      Inserisci l&apos;indirizzo email mittente per proseguire con gli step successivi.
                     </p>
                   ) : (
                     <p className="text-[11px] font-semibold text-emerald-700 mt-1.5 flex items-center gap-1">
@@ -1159,16 +1060,16 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
             </div>
           )}
 
-          {/* STEP 4: Period, Clean Database Choice, Security & Summary */}
+          {/* STEP 4: Period, Clean Database Choice & Summary */}
           {step === 4 && (
             <div className="space-y-5">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                   <Calendar className="w-4 h-4 text-blue-600" />
-                  <span>4. Periodo di Lavoro, Archivio Iniziale &amp; Sicurezza</span>
+                  <span>4. Periodo di Lavoro &amp; Archivio Iniziale</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Imposta anno/trimestre di partenza, scegli come iniziare con gli ordini e (se vuoi) imposta una password locale di accesso.
+                  Imposta anno e trimestre di partenza e scegli come iniziare con gli ordini.
                 </p>
               </div>
 
@@ -1311,179 +1212,10 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 </div>
               </div>
 
-              {/* Security: Program Access Password & Admin Passepartout */}
-              <div className="p-4 rounded-xl border border-slate-300 bg-slate-50 space-y-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
-                      <Shield className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold text-slate-900">
-                        Sicurezza: Password del Programma &amp; Passpartout (Opzionale ora)
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        Imposta entrambi qui sotto oppure in qualsiasi momento dal pulsante <strong>Password &amp; Passpartout</strong> in alto.
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* A) Program Password */}
-                <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <Lock className="w-4 h-4 text-amber-600 shrink-0" />
-                      <div>
-                        <div className="text-xs font-bold text-slate-900">
-                          1. Password di Accesso al Programma
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {securityConfig.accessPasswordHash
-                            ? 'Password già configurata in precedenza.'
-                            : 'Richiesta all’apertura del gestionale su questo dispositivo.'}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setEnableAccessPwd((v) => !v)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer shrink-0 ${
-                        enableAccessPwd
-                          ? 'bg-amber-600 text-white border-amber-600'
-                          : 'bg-slate-50 text-slate-600 border-slate-300 hover:bg-slate-100'
-                      }`}
-                    >
-                      {enableAccessPwd ? 'Attiva' : 'Disattivata'}
-                    </button>
-                  </div>
-
-                  {enableAccessPwd && (
-                    <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-[11px] font-bold text-slate-600 block mb-1">
-                          {securityConfig.accessPasswordHash
-                            ? 'Nuova Password Programma (lascia vuoto per mantenere)'
-                            : 'Password Programma (min. 4 caratteri)'}
-                        </label>
-                        <div className="relative">
-                          <input
-                            type={showPwd ? 'text' : 'password'}
-                            value={newPwd}
-                            onChange={(e) => setNewPwd(e.target.value)}
-                            placeholder="••••••••"
-                            className="w-full px-3 py-1.5 pr-8 text-xs border border-slate-300 rounded-lg bg-white"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowPwd((v) => !v)}
-                            className="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                          >
-                            {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                        </div>
-                      </div>
-                      <div>
-                        <label className="text-[11px] font-bold text-slate-600 block mb-1">
-                          Conferma Password Programma
-                        </label>
-                        <input
-                          type={showPwd ? 'text' : 'password'}
-                          value={confirmPwd}
-                          onChange={(e) => setConfirmPwd(e.target.value)}
-                          placeholder="••••••••"
-                          className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* B) Passepartout */}
-                <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2">
-                      <KeyRound className="w-4 h-4 text-indigo-600 shrink-0" />
-                      <div>
-                        <div className="text-xs font-bold text-slate-900">
-                          2. Passpartout (Richiesto per scaricare il programma .ZIP)
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          Chiave maestra per sbloccare la sezione di download .ZIP, gestire le password e sbloccare il programma.
-                        </div>
-                      </div>
-                    </div>
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                        securityConfig.passepartoutHash
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-amber-100 text-amber-800'
-                      }`}
-                    >
-                      {securityConfig.passepartoutHash ? 'Già configurato' : 'Non impostato'}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-600 block mb-1">
-                        {securityConfig.passepartoutHash
-                          ? 'Nuovo Passpartout (lascia vuoto per mantenere)'
-                          : 'Imposta Passpartout (min. 4 caratteri)'}
-                      </label>
-                      <div className="relative">
-                        <input
-                          type={showPassepartout ? 'text' : 'password'}
-                          value={newPassepartout}
-                          onChange={(e) => setNewPassepartout(e.target.value)}
-                          placeholder="Chiave segreta Passpartout..."
-                          className="w-full px-3 py-1.5 pr-8 text-xs border border-slate-300 rounded-lg bg-white"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassepartout((v) => !v)}
-                          className="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                        >
-                          {showPassepartout ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-600 block mb-1">
-                        Conferma Passpartout
-                      </label>
-                      <input
-                        type={showPassepartout ? 'text' : 'password'}
-                        value={confirmPassepartout}
-                        onChange={(e) => setConfirmPassepartout(e.target.value)}
-                        placeholder="Ripeti Passpartout..."
-                        className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {pwdError && (
-                  <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
-                    {pwdError}
-                  </div>
-                )}
-
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    onClick={onOpenSecurityModal}
-                    className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
-                  >
-                    Apri pannello completo Password, Passpartout &amp; Blocco Totale →
-                  </button>
-                </div>
-              </div>
-
               {/* Summary Card */}
               <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/50 space-y-2">
                 <div className="text-xs font-bold text-emerald-950">Riepilogo Configurazione</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                   <div className="bg-white/90 px-3 py-2 rounded-lg border border-emerald-100">
                     <span className="text-slate-500 block text-[10px] font-semibold uppercase">
                       Utenza Email Invio *
@@ -1498,17 +1230,6 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     </span>
                     <span className="font-bold text-slate-900 truncate block">
                       {cloudUserEmail ? `${cloudUserEmail} (Attivo)` : 'Solo Locale'}
-                    </span>
-                  </div>
-                  <div className="bg-white/90 px-3 py-2 rounded-lg border border-emerald-100">
-                    <span className="text-slate-500 block text-[10px] font-semibold uppercase">
-                      Password &amp; Passpartout
-                    </span>
-                    <span className="font-bold text-slate-900 truncate block">
-                      {enableAccessPwd ? 'Pwd Attiva' : 'Pwd Disattiva'} ·{' '}
-                      {securityConfig.passepartoutHash || newPassepartout.trim().length >= 4
-                        ? 'Passpartout Pronto'
-                        : 'Passpartout da impostare'}
                     </span>
                   </div>
                   <div className="bg-white/90 px-3 py-2 rounded-lg border border-emerald-100">

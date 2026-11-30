@@ -243,6 +243,9 @@ export type MaterialTriggerCondition =
   | 'manca_solo_non_pagate'
   | 'materiale_completo'
   | 'attivazione_da_inviare'
+  | 'acquistato_scadenze'
+  | 'acquistato_allineamento'
+  | 'acquistato_altri_servizi'
   | 'tutti';
 
 export type M365DispatchMode = 'coda' | 'send' | 'draft';
@@ -349,7 +352,7 @@ export interface SecurityConfig {
   adminEmail: string;             // birredda@gmail.com
   accessPasswordEnabled: boolean;
   accessPasswordHash?: string;    // SHA-256 hash della password di accesso
-  passepartoutHash?: string;      // SHA-256 hash del passpartout amministratore
+  passepartoutHash?: string;      // SHA-256 hash del passepartout amministratore
   isLocked: boolean;              // true = programma e dati bloccati dall'amministratore
   lockReason?: string;
   lockedAt?: string;

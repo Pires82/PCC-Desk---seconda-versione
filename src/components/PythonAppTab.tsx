@@ -1,5 +1,12 @@
 import React, { useState } from 'react';
-import { Order, EmailTemplate, AutomationRule, PlaceholderDefinition, Trimestre } from '../types';
+import {
+  Order,
+  EmailTemplate,
+  AutomationRule,
+  PlaceholderDefinition,
+  Trimestre,
+  SecurityConfig,
+} from '../types';
 import {
   generatePythonAppCode,
   generateExeBuilderBat,
@@ -14,6 +21,7 @@ import {
 } from '../services/outlookBridge';
 import { triggerFileDownload } from '../utils/storage';
 import { downloadLocalWindowsPack } from '../utils/localPackageBuilder';
+import { verifyPassepartoutCode } from '../utils/security';
 import {
   Download,
   Terminal,
@@ -28,6 +36,10 @@ import {
   Activity,
   Send,
   AlertTriangle,
+  Lock,
+  KeyRound,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 
 interface PythonAppTabProps {
@@ -39,6 +51,8 @@ interface PythonAppTabProps {
   onChangeOutlookSenderEmail?: (email: string) => void;
   currentYear?: number;
   currentQuarter?: Trimestre;
+  securityConfig: SecurityConfig;
+  onOpenSecurityModal?: () => void;
 }
 
 export const PythonAppTab: React.FC<PythonAppTabProps> = ({
@@ -50,7 +64,15 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
   onChangeOutlookSenderEmail,
   currentYear,
   currentQuarter,
+  securityConfig,
+  onOpenSecurityModal,
 }) => {
+  const [isDownloadUnlocked, setIsDownloadUnlocked] = useState(false);
+  const [passepartoutInput, setPassepartoutInput] = useState('');
+  const [showPassepartout, setShowPassepartout] = useState(false);
+  const [gateError, setGateError] = useState<string | null>(null);
+  const [verifyingGate, setVerifyingGate] = useState(false);
+
   const [activeCodeTab, setActiveCodeTab] = useState<'python' | 'exe' | 'bat' | 'req' | 'readme'>('python');
   const [copied, setCopied] = useState(false);
 
@@ -66,6 +88,23 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
   const [bridgeHealth, setBridgeHealth] = useState<OutlookBridgeHealth | null>(null);
   const [bridgeStatusMsg, setBridgeStatusMsg] = useState<string | null>(null);
   const [bridgeErrorMsg, setBridgeErrorMsg] = useState<string | null>(null);
+
+  const handleUnlockDownload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGateError(null);
+    setVerifyingGate(true);
+    try {
+      const ok = await verifyPassepartoutCode(passepartoutInput, securityConfig);
+      if (!ok) {
+        setGateError('Passepartout non valido. Accesso al pacchetto .ZIP negato.');
+        return;
+      }
+      setPassepartoutInput('');
+      setIsDownloadUnlocked(true);
+    } finally {
+      setVerifyingGate(false);
+    }
+  };
 
   const effectiveTestRecipient = testRecipientEmail.trim() || outlookSenderEmail.trim();
 
@@ -150,6 +189,7 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
         testRecipientEmail: effectiveTestRecipient,
         appUrl: includeLocalWebApp ? 'http://localhost:5678/' : appUrl,
         includeLocalWebApp,
+        securityConfig,
       });
       setDownloadZipNotice(
         result.webappIncluded
@@ -230,6 +270,84 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  if (!isDownloadUnlocked) {
+    return (
+      <div className="max-w-lg mx-auto my-8 bg-white rounded-2xl border border-slate-200 shadow-lg overflow-hidden">
+        <div className="px-6 py-5 bg-slate-900 text-white flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/30 text-amber-300 flex items-center justify-center shrink-0">
+            <Lock className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold">Sezione Riservata — Scarica App Locale (.ZIP)</h2>
+            <p className="text-xs text-slate-300 mt-0.5">
+              Accesso consentito esclusivamente inserendo il Passepartout amministratore.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleUnlockDownload} className="p-6 space-y-4">
+          {gateError && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 font-semibold">
+              {gateError}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              Passepartout *
+            </label>
+            <div className="relative">
+              <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type={showPassepartout ? 'text' : 'password'}
+                value={passepartoutInput}
+                onChange={(e) => {
+                  setPassepartoutInput(e.target.value);
+                  if (gateError) setGateError(null);
+                }}
+                placeholder="Inserisci il Passepartout per sbloccare il download..."
+                autoFocus
+                required
+                className="w-full pl-9 pr-10 py-2 text-sm border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassepartout((v) => !v)}
+                className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 p-0.5"
+                tabIndex={-1}
+              >
+                {showPassepartout ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-1">
+            {onOpenSecurityModal ? (
+              <button
+                type="button"
+                onClick={onOpenSecurityModal}
+                className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+              >
+                Modifica Password &amp; Passepartout →
+              </button>
+            ) : (
+              <span />
+            )}
+
+            <button
+              type="submit"
+              disabled={verifyingGate}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition shadow-xs cursor-pointer disabled:opacity-60"
+            >
+              <Download className="w-4 h-4 text-blue-400" />
+              <span>{verifyingGate ? 'Verifica...' : 'Sblocca Download (.ZIP)'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Top Banner */}
@@ -250,6 +368,14 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsDownloadUnlocked(false)}
+              className="flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5 text-amber-400" />
+              <span>Blocca Download</span>
+            </button>
             <button
               onClick={handleDownloadAll}
               disabled={downloadingZip}

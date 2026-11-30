@@ -31,6 +31,43 @@ export const COMMON_GESTIONALI = [
   'StudioK',
 ];
 
+export const isServiceValuePurchased = (val?: string): boolean => {
+  const clean = (val || '').trim().toLowerCase();
+  if (!clean || clean === '-' || clean === 'no' || clean === 'nessuno' || clean === 'n/a') {
+    return false;
+  }
+  if (clean.startsWith('non acquistat')) return false;
+  return true;
+};
+
+export const isAllineamentoAcquistato = (order: Partial<Order>): boolean =>
+  isServiceValuePurchased(order.anniAllineare);
+
+export const isScadenzeAcquistato = (order: Partial<Order>): boolean => {
+  if (order.servizioScadenze?.acquistato === 'No') return false;
+  const clean = (order.anniScadenze || '').trim().toLowerCase();
+  if (
+    clean.startsWith('non acquistat') ||
+    clean === '-' ||
+    clean === 'no' ||
+    clean === 'nessuno' ||
+    clean === 'n/a'
+  ) {
+    return false;
+  }
+  if (order.servizioScadenze?.acquistato === 'Sì') return true;
+  return Boolean(clean);
+};
+
+export const isAltriServiziAcquistato = (order: Partial<Order>): boolean => {
+  if (order.altriServizi && order.altriServizi.some((s) => Boolean(s.nome?.trim()))) {
+    return true;
+  }
+  if (order.costiServizi?.altriServiziNome?.trim()) return true;
+  if ((Number(order.costiServizi?.importoAltriServizi) || 0) > 0) return true;
+  return false;
+};
+
 export interface ArretratiDettaglio {
   haArretrati: boolean;
   anniArretrati?: string; // e.g. "2015 - 2026"
@@ -44,7 +81,12 @@ export interface ArretratiDettaglio {
  */
 export const calcolaArretratiOrdine = (order: Partial<Order>, currentYear?: number): ArretratiDettaglio => {
   const annoRif = order.annoCompetenza || currentYear || new Date().getFullYear();
-  const anniStr = order.anniAllineare || '';
+  const anniAll = isServiceValuePurchased(order.anniAllineare) ? (order.anniAllineare || '').trim() : '';
+  const anniScad =
+    isScadenzeAcquistato(order) && isServiceValuePurchased(order.anniScadenze)
+      ? (order.anniScadenze || '').trim()
+      : '';
+  const anniStr = anniAll || anniScad;
 
   // Match ranges like "2015 - 2028" or "2015-2028"
   const match = anniStr.match(/(\d{4})\s*-\s*(\d{4})/);
@@ -56,6 +98,21 @@ export const calcolaArretratiOrdine = (order: Partial<Order>, currentYear?: numb
     if (start < annoRif) {
       const fineArretrati = Math.min(end, annoRif - 1);
       const label = start === fineArretrati ? `${start}` : `${start} - ${fineArretrati}`;
+      return {
+        haArretrati: true,
+        anniArretrati: label,
+        anniAllineareOriginali: anniStr,
+        isDaAnni: true,
+      };
+    }
+  } else if (anniStr) {
+    const singleYears = (anniStr.match(/\b(19\d\d|20\d\d)\b/g) || [])
+      .map(Number)
+      .filter((y) => y < annoRif);
+    if (singleYears.length > 0) {
+      const minY = Math.min(...singleYears);
+      const maxY = Math.max(...singleYears);
+      const label = minY === maxY ? `${minY}` : `${minY} - ${maxY}`;
       return {
         haArretrati: true,
         anniArretrati: label,
@@ -373,6 +430,21 @@ export const MATERIAL_TRIGGER_CONDITION_OPTIONS: {
     description: 'Seleziona i comuni che hanno già consegnato tutti i 3 dati fondamentali.',
   },
   {
+    id: 'acquistato_scadenze',
+    label: 'Ha acquistato il Servizio Scadenze (850244)',
+    description: 'Invia a tutti gli enti che hanno acquistato il servizio Correzione Scadenze.',
+  },
+  {
+    id: 'acquistato_allineamento',
+    label: 'Ha acquistato il Servizio Allineamento (850354)',
+    description: 'Invia a tutti gli enti che hanno acquistato il servizio Allineamento.',
+  },
+  {
+    id: 'acquistato_altri_servizi',
+    label: 'Ha acquistato Altri Servizi / Spot (850399)',
+    description: 'Invia a tutti gli enti che hanno acquistato almeno un servizio aggiuntivo / spot.',
+  },
+  {
     id: 'tutti',
     label: 'Tutti gli ordini (nessun filtro sul materiale)',
     description: 'Applica la regola a tutti gli enti indipendentemente dallo stato dei materiali.',
@@ -418,6 +490,12 @@ export const matchesMaterialCondition = (
       return !isMaterialeMancante(mat);
     case 'attivazione_da_inviare':
       return !(order.dataOraAttivazione && order.dataOraAttivazione.trim().length > 0);
+    case 'acquistato_scadenze':
+      return isScadenzeAcquistato(order);
+    case 'acquistato_allineamento':
+      return isAllineamentoAcquistato(order);
+    case 'acquistato_altri_servizi':
+      return isAltriServiziAcquistato(order);
     default:
       return isMaterialeMancante(mat);
   }
@@ -586,7 +664,14 @@ export const evaluateRuleForOrder = (
   // Controllo sequenza a step (stop automatico se cella materiale diventa Verde)
   if (rule.sequenzaStep) {
     const missing = isMaterialeMancante(order.materiale);
-    if (!missing && rule.condizioneMateriale !== 'materiale_completo' && rule.condizioneMateriale !== 'tutti') {
+    if (
+      !missing &&
+      rule.condizioneMateriale !== 'materiale_completo' &&
+      rule.condizioneMateriale !== 'tutti' &&
+      rule.condizioneMateriale !== 'acquistato_scadenze' &&
+      rule.condizioneMateriale !== 'acquistato_allineamento' &&
+      rule.condizioneMateriale !== 'acquistato_altri_servizi'
+    ) {
       return { matches: false, reason: 'Materiale completo (Verde): sequenza interrotta' };
     }
 
@@ -851,8 +936,8 @@ export const PLACEHOLDER_SOURCE_FIELDS: { id: string; label: string }[] = [
   { id: 'referente', label: 'Nome Referente Principale' },
   { id: 'referenteRuolo', label: 'Ruolo Referente Principale' },
   { id: 'referentiNomi', label: 'Solo Nomi Referenti (tutti, senza ruolo)' },
-  { id: 'referenti', label: 'Tutti i Referenti con Ruoli' },
-  { id: 'referentiElenco', label: 'Elenco Puntato Referenti con Ruoli' },
+  { id: 'referenti', label: 'Tutti i Referenti (solo nomi)' },
+  { id: 'referentiElenco', label: 'Elenco Puntato Referenti (solo nomi)' },
   { id: 'email', label: 'Email Principale' },
   { id: 'emails', label: 'Tutte le Email dei Contatti' },
   { id: 'telefono', label: 'Telefono Principale (con intestatario)' },
@@ -876,6 +961,7 @@ export const PLACEHOLDER_SOURCE_FIELDS: { id: string; label: string }[] = [
   { id: 'meseAcquisto', label: 'Mese di Acquisto Ordine' },
   { id: 'trimestre', label: 'Trimestre di Lavorazione con Data' },
   { id: 'annoCompetenza', label: 'Anno Competenza Esercizio' },
+  { id: 'annoCorrente', label: 'Anno Corrente di Calendario (es. 2026)' },
   { id: 'nomeUtente', label: 'Nome Utente (Username)' },
   { id: 'password', label: 'Password Accesso' },
   { id: 'tipoCredenziali', label: 'Tipo Credenziale (SPID o MEF)' },
@@ -919,12 +1005,13 @@ export const DEFAULT_PLACEHOLDERS: import('../types').PlaceholderDefinition[] = 
   { id: 'PH-6', tag: '{{gestionale}}', label: 'Gestionale dell\'Ente', example: 'Maggioli', group: 'Ente', sourceField: 'gestionale' },
   { id: 'PH-7', tag: '{{trimestre}}', label: 'Trimestre di Lavorazione con Data', example: '1° Trimestre (al 31/03)', group: 'Periodo', sourceField: 'trimestre' },
   { id: 'PH-8', tag: '{{anno_competenza}}', label: 'Anno Competenza Esercizio', example: '2027', group: 'Periodo', sourceField: 'annoCompetenza' },
+  { id: 'PH-56', tag: '{{anno_corrente}}', label: 'Anno Corrente di Calendario (es. 2026)', example: '2026', group: 'Periodo', sourceField: 'annoCorrente' },
   { id: 'PH-9', tag: '{{nome_utente}}', label: 'Nome Utente (Username)', example: 'desio_tributi', group: 'Accesso', sourceField: 'nomeUtente' },
   { id: 'PH-10', tag: '{{password}}', label: 'Password / Info Credenziali', example: 'Omnia#2026!Desio', group: 'Accesso', sourceField: 'password' },
   { id: 'PH-11', tag: '{{tipo_credenziali}}', label: 'Tipo Credenziale (SPID o MEF)', example: 'SPID (Poste Italiane)', group: 'Accesso', sourceField: 'tipoCredenziali' },
   { id: 'PH-12', tag: '{{referente}}', label: 'Nome Referente Principale', example: 'Dott. Roberto Mariani', group: 'Referenti', sourceField: 'referente' },
   { id: 'PH-31', tag: '{{referenti_nomi}}', label: 'Solo Nomi Referenti (tutti, senza ruolo)', example: 'Dott. Roberto Mariani, Dott.ssa Silvia Sala', group: 'Referenti', sourceField: 'referentiNomi' },
-  { id: 'PH-13', tag: '{{referenti}}', label: 'Tutti i Referenti con Ruoli', example: 'Dott. Roberto Mariani (Dirigente), Dott.ssa Silvia Sala (Funzionario)', group: 'Referenti', sourceField: 'referenti' },
+  { id: 'PH-13', tag: '{{referenti}}', label: 'Tutti i Referenti (solo nomi)', example: 'Dott. Roberto Mariani, Dott.ssa Silvia Sala', group: 'Referenti', sourceField: 'referenti' },
   { id: 'PH-14', tag: '{{email}}', label: 'Email Principale', example: 'ufficio.entrate@comune.ente.it', group: 'Contatti', sourceField: 'email' },
   { id: 'PH-15', tag: '{{emails}}', label: 'Tutte le Email dei Contatti', example: 'ufficio.entrate@comune.ente.it, tributi@comune.ente.it', group: 'Contatti', sourceField: 'emails' },
   { id: 'PH-16', tag: '{{telefono}}', label: 'Telefono Principale (con referente)', example: '0362 3921 (Centralino)', group: 'Contatti', sourceField: 'telefono' },
@@ -942,7 +1029,7 @@ export const DEFAULT_PLACEHOLDERS: import('../types').PlaceholderDefinition[] = 
 export const BASE_ORDER_BOOKMARKS: import('../types').PlaceholderDefinition[] = [
   ...DEFAULT_PLACEHOLDERS,
   { id: 'PH-32', tag: '{{referente_ruolo}}', label: 'Ruolo Referente Principale', example: 'Responsabile Tributi', group: 'Referenti', sourceField: 'referenteRuolo' },
-  { id: 'PH-33', tag: '{{referenti_elenco}}', label: 'Elenco Puntato Referenti con Ruoli', example: '- Dott. Roberto Mariani (Dirigente)\n- Dott.ssa Silvia Sala (Funzionario)', group: 'Referenti', sourceField: 'referentiElenco' },
+  { id: 'PH-33', tag: '{{referenti_elenco}}', label: 'Elenco Puntato Referenti (solo nomi)', example: '- Dott. Roberto Mariani\n- Dott.ssa Silvia Sala', group: 'Referenti', sourceField: 'referentiElenco' },
   { id: 'PH-34', tag: '{{comune_di}}', label: 'Nome Ente Completo (Comune di ...)', example: 'Comune di Desio', group: 'Ente', sourceField: 'comuneDi' },
   { id: 'PH-35', tag: '{{servizio_scadenze_acquistato}}', label: 'Servizio Scadenze Acquistato (Sì/No)', example: 'Sì', group: 'Ente', sourceField: 'servizioScadenzeAcquistato' },
   { id: 'PH-36', tag: '{{servizio_scadenze_completato}}', label: 'Servizio Scadenze Completato (Sì/No)', example: 'No', group: 'Ente', sourceField: 'servizioScadenzeCompletato' },
@@ -1054,12 +1141,9 @@ export function buildOrderFieldValuesMap(order: Order): Record<string, string> {
   const primaryRef = validRefs[0]?.nome?.trim() || 'Gentile Referente';
   const primaryRefRole = validRefs[0]?.ruolo?.trim() || '';
   const referentiNomi = validRefs.map((r) => r.nome.trim()).join(', ') || 'Gentili Referenti';
-  const allRefs =
-    validRefs.map((r) => r.nome.trim() + (r.ruolo ? ` (${r.ruolo.trim()})` : '')).join(', ') || 'Referente';
+  const allRefs = validRefs.map((r) => r.nome.trim()).join(', ') || 'Referente';
   const referentiElenco =
-    validRefs
-      .map((r) => `- ${r.nome.trim()}${r.ruolo ? ` (${r.ruolo.trim()})` : ''}`)
-      .join('\n') || '- Referente';
+    validRefs.map((r) => `- ${r.nome.trim()}`).join('\n') || '- Referente';
 
   const primaryEmail = order.emails?.[0] || '';
   const allEmails = order.emails?.join(', ') || '';
@@ -1111,6 +1195,7 @@ export function buildOrderFieldValuesMap(order: Order): Record<string, string> {
     richiestaMaterialeMancante: buildDynamicMissingRequest(order),
     gestionale: order.gestionale || 'Non specificato',
     annoCompetenza: String(order.annoCompetenza || ''),
+    annoCorrente: String(new Date().getFullYear()),
     trimestre: getTrimestreLabel(order.trimestre, order.annoCompetenza),
     nomeUtente: order.credenziali?.nomeUtente || '',
     password: order.credenziali?.password || '',

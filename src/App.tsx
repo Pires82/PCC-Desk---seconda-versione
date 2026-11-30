@@ -68,6 +68,7 @@ import {
   saveDriveTargets,
   loadSecurityConfig,
   saveSecurityConfig,
+  DEFAULT_SECURITY_CONFIG,
   loadOutlookSenderEmail,
   saveOutlookSenderEmail,
   loadSetupCompleted,
@@ -89,17 +90,26 @@ import {
   EmailLog,
   QueuedEmail,
   Trimestre,
+  TRIMESTRI,
   PlaceholderDefinition,
   DriveSyncTarget,
   SecurityConfig,
   WorkspaceContext,
+  TemplateCategoria,
 } from './types';
 import {
   cleanComuneName,
   advanceYearRange,
   buildQueueItemsForRules,
 } from './utils/emailRenderer';
-import { isVerifiedGoogleAdmin, MASTER_ADMIN_EMAIL } from './utils/security';
+import {
+  isVerifiedGoogleAdmin,
+  MASTER_ADMIN_EMAIL,
+  DEFAULT_ACCESS_PASSWORD_HASH,
+  DEFAULT_PASSEPARTOUT_HASH,
+  hasSecurityPresetV2,
+  withSecurityPresetMarker,
+} from './utils/security';
 import { Navbar, ActiveTab } from './components/Navbar';
 import { OrdersTab } from './components/OrdersTab';
 import { TemplatesTab } from './components/TemplatesTab';
@@ -124,6 +134,8 @@ import { trackOrderChanges, formatNowIT } from './utils/diaryTracker';
 import {
   checkServiceCoversYear,
   determineTargetQuarterFromAcquisition,
+  inferPeriodFromOrderDate,
+  extractMaxOrderedYear,
   createCleanMaterial,
   createPeriodOrderSequenceState,
   allocateNextPeriodOrderId,
@@ -178,6 +190,7 @@ export default function App() {
     [workspaceContext]
   );
   const cloudOrderIdsRef = useRef<Set<string>>(new Set());
+  const pendingCloudUpsertsRef = useRef<Map<string, Order>>(new Map());
   const cloudTemplateIdsRef = useRef<Set<string>>(new Set());
   const cloudRuleIdsRef = useRef<Set<string>>(new Set());
   const cloudLogIdsRef = useRef<Set<string>>(new Set());
@@ -204,6 +217,9 @@ export default function App() {
 
   const [isSendEmailModalOpen, setIsSendEmailModalOpen] = useState(false);
   const [sendEmailTargetOrder, setSendEmailTargetOrder] = useState<Order | null>(null);
+  const [sendEmailPreferredCategory, setSendEmailPreferredCategory] = useState<
+    TemplateCategoria | undefined
+  >(undefined);
 
   const [isRuleModalOpen, setIsRuleModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<AutomationRule | null>(null);
@@ -216,6 +232,7 @@ export default function App() {
     () => !loadSetupCompleted() || !loadOutlookSenderEmail().trim()
   );
   const [openImportTrigger, setOpenImportTrigger] = useState(0);
+  const [newOrderResetTrigger, setNewOrderResetTrigger] = useState(0);
 
   const activeOrders = useMemo(() => orders.filter((o) => !o.cestinato), [orders]);
   const trashedOrders = useMemo(
@@ -462,6 +479,7 @@ export default function App() {
         setWorkspaceContext(null);
         setCloudStatus('local');
         cloudOrderIdsRef.current.clear();
+        pendingCloudUpsertsRef.current.clear();
         cloudTemplateIdsRef.current.clear();
         cloudRuleIdsRef.current.clear();
         cloudLogIdsRef.current.clear();
@@ -526,7 +544,22 @@ export default function App() {
                 ? cloudOrders.filter((o) => !isLegacyDemoOrder(o))
                 : cloudOrders;
             cloudOrderIdsRef.current = new Set(cleanCloudOrders.map((o) => sanitizeDocId(o.id)));
-            setOrders(cleanCloudOrders);
+            // Preserve any locally created/edited orders whose cloud write hasn't echoed back or failed
+            const pendingMap = pendingCloudUpsertsRef.current;
+            let mergedOrders = cleanCloudOrders;
+            if (pendingMap.size > 0) {
+              const cloudIds = new Set(cleanCloudOrders.map((o) => o.id));
+              const extras: Order[] = [];
+              pendingMap.forEach((pendingOrder) => {
+                if (!cloudIds.has(pendingOrder.id)) {
+                  extras.push(pendingOrder);
+                }
+              });
+              if (extras.length > 0) {
+                mergedOrders = [...extras, ...cleanCloudOrders];
+              }
+            }
+            setOrders(mergedOrders);
             setCloudStatus('synced');
 
             if (
@@ -665,8 +698,37 @@ export default function App() {
         unsubSecurity = subscribeUserSecurityConfig(wsCtx.workspaceUid, (cloudSec) => {
           if (cloudSec) {
             cloudSecurityExistsRef.current = true;
-            setSecurityConfig(cloudSec);
-            if ((cloudSec.accessPasswordEnabled || cloudSec.isLocked) && !hasUnlockedSessionRef.current) {
+            const isMigrated = hasSecurityPresetV2(cloudSec);
+            const mergedSec: SecurityConfig = isMigrated
+              ? {
+                  ...DEFAULT_SECURITY_CONFIG,
+                  ...cloudSec,
+                  accessPasswordHash: cloudSec.accessPasswordHash || DEFAULT_ACCESS_PASSWORD_HASH,
+                  accessPasswordEnabled: cloudSec.accessPasswordHash
+                    ? cloudSec.accessPasswordEnabled
+                    : true,
+                  passepartoutHash: cloudSec.passepartoutHash || DEFAULT_PASSEPARTOUT_HASH,
+                }
+              : {
+                  ...DEFAULT_SECURITY_CONFIG,
+                  ...cloudSec,
+                  accessPasswordEnabled: true,
+                  accessPasswordHash: DEFAULT_ACCESS_PASSWORD_HASH,
+                  passepartoutHash: DEFAULT_PASSEPARTOUT_HASH,
+                  updatedBy: withSecurityPresetMarker(
+                    cloudSec.updatedBy || cloudSec.adminEmail || MASTER_ADMIN_EMAIL
+                  ),
+                };
+            setSecurityConfig(mergedSec);
+            if (!isMigrated && !wsCtx.isCollaborator) {
+              saveSecurityConfigInCloud(
+                wsCtx.workspaceUid,
+                mergedSec,
+                true,
+                wsCtx.authorizedEmails
+              ).catch(console.error);
+            }
+            if ((mergedSec.accessPasswordEnabled || mergedSec.isLocked) && !hasUnlockedSessionRef.current) {
               setIsSessionUnlocked(false);
             }
           } else {
@@ -819,7 +881,11 @@ export default function App() {
     : securityConfig;
 
   const handleSaveSecurityConfig = (next: SecurityConfig, lockCurrentSession = false) => {
-    setSecurityConfig(next);
+    const taggedNext: SecurityConfig = {
+      ...next,
+      updatedBy: withSecurityPresetMarker(next.updatedBy || next.adminEmail || MASTER_ADMIN_EMAIL),
+    };
+    setSecurityConfig(taggedNext);
     if (lockCurrentSession) {
       hasUnlockedSessionRef.current = false;
       setIsSessionUnlocked(false);
@@ -830,12 +896,12 @@ export default function App() {
     if (cloudUser && activeWorkspaceUid && !workspaceContext?.isCollaborator) {
       saveSecurityConfigInCloud(
         activeWorkspaceUid,
-        next,
+        taggedNext,
         cloudSecurityExistsRef.current,
         activeAuthorizedEmails
       ).catch(console.error);
       if (isVerifiedGoogleAdmin(cloudUser.email)) {
-        saveGlobalLockInCloud(next.isLocked, next.lockReason, next.lockedAt).catch(console.error);
+        saveGlobalLockInCloud(taggedNext.isLocked, taggedNext.lockReason, taggedNext.lockedAt).catch(console.error);
       }
     }
   };
@@ -848,7 +914,7 @@ export default function App() {
       lockReason: '',
       lockedAt: '',
       updatedAt: new Date().toISOString(),
-      updatedBy: MASTER_ADMIN_EMAIL,
+      updatedBy: withSecurityPresetMarker(MASTER_ADMIN_EMAIL),
     };
     setSecurityConfig(unlocked);
     setGlobalLock(null);
@@ -953,7 +1019,7 @@ export default function App() {
   };
 
   const handleReconnectDriveTarget = async (target: DriveSyncTarget) => {
-    const conn = await connectGoogleDriveAccountPopup();
+    const conn = await connectGoogleDriveAccountPopup(target.email);
     persistDriveTarget({
       ...target,
       displayName: conn.displayName || target.displayName,
@@ -1035,157 +1101,466 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orders, currentYear]);
 
-  // Order Handlers
-  const handleSaveOrder = (saved: Order) => {
-    pushUndoSnapshot(orders);
-    const prevOrder = orders.find((o) => o.id === saved.id);
-    const trackedSaved = trackOrderChanges(prevOrder, saved);
+  // Parallel sync helper for arrears-only orders linked between working year (e.g. 2026) and last ordered year Q4 (e.g. 2025)
+  const syncOrderToArrearsSiblings = (
+    allOrders: Order[],
+    source: Order,
+    prevSource?: Order,
+    skipOrderIds?: Set<string>
+  ): { nextOrders: Order[]; updatedSiblings: Order[] } => {
+    if (source.cestinato) {
+      return { nextOrders: allOrders, updatedSiblings: [] };
+    }
+    const currentMaxYear = extractMaxOrderedYear(source);
+    const prevMaxYear = prevSource ? extractMaxOrderedYear(prevSource) : null;
+    const effectiveMaxYear = currentMaxYear ?? prevMaxYear;
+    if (effectiveMaxYear === null) {
+      return { nextOrders: allOrders, updatedSiblings: [] };
+    }
 
-    let createdFutureOrder: Order | null = null;
-    let updatedExistingFutureOrder: Order | null = null;
+    const isWorkingCopy =
+      source.annoCompetenza > effectiveMaxYear ||
+      (prevMaxYear !== null && source.annoCompetenza > prevMaxYear);
+    const isArchiveCopy =
+      source.trimestre === 'T4_GENNAIO' &&
+      (source.annoCompetenza === effectiveMaxYear ||
+        (prevMaxYear !== null && source.annoCompetenza === prevMaxYear));
 
-    setOrders((prev) => {
-      let next = [...prev];
-      const idx = next.findIndex((o) => o.id === trackedSaved.id);
-      if (idx >= 0) {
-        next[idx] = trackedSaved;
-      } else {
-        next = [trackedSaved, ...next];
+    if (!isWorkingCopy && !isArchiveCopy) {
+      return { nextOrders: allOrders, updatedSiblings: [] };
+    }
+
+    const normName = cleanComuneName(source.nomeComune).toLowerCase();
+    const prevNormName = prevSource
+      ? cleanComuneName(prevSource.nomeComune).toLowerCase()
+      : normName;
+
+    const updatedSiblings: Order[] = [];
+    const nextOrders = allOrders.map((o) => {
+      if (o.cestinato || o.id === source.id || skipOrderIds?.has(o.id)) {
+        return o;
+      }
+      const oNorm = cleanComuneName(o.nomeComune).toLowerCase();
+      if (oNorm !== normName && oNorm !== prevNormName) {
+        return o;
       }
 
-      // Future year auto-propagation logic:
-      // Only create/update next-year entry for active non-cancelled orders, deterministically and without overwriting existing contacts/credentials
-      const nextYear = (trackedSaved.annoCompetenza || currentYear) + 1;
-      const isPropagable =
-        !trackedSaved.cestinato &&
-        trackedSaved.rigaStato !== 'Annullato' &&
-        !trackedSaved.rigaAnnullata;
-      const coversNextYear =
-        isPropagable &&
-        (checkServiceCoversYear(trackedSaved.anniAllineare, nextYear) ||
-          checkServiceCoversYear(trackedSaved.anniScadenze, nextYear));
+      const oMaxYear = extractMaxOrderedYear(o);
+      const maxMatches =
+        (currentMaxYear !== null && oMaxYear === currentMaxYear) ||
+        (prevMaxYear !== null && oMaxYear === prevMaxYear);
 
-      if (coversNextYear) {
-        const normSavedName = cleanComuneName(trackedSaved.nomeComune).toLowerCase();
-        const targetQuarter = trackedSaved.meseAcquisto
-          ? determineTargetQuarterFromAcquisition(trackedSaved.meseAcquisto)
-          : trackedSaved.trimestre;
+      const isLinkedArchiveTwin =
+        isWorkingCopy &&
+        o.trimestre === 'T4_GENNAIO' &&
+        ((currentMaxYear !== null && o.annoCompetenza === currentMaxYear) ||
+          (prevMaxYear !== null && o.annoCompetenza === prevMaxYear)) &&
+        maxMatches;
 
-        // Search across ALL quarters of nextYear (active orders only) so cross-quarter duplicates are never created
-        let existingFutureIdx = next.findIndex(
+      const isLinkedWorkingTwin = o.annoCompetenza > effectiveMaxYear && maxMatches;
+
+      if (!isLinkedArchiveTwin && !isLinkedWorkingTwin) {
+        return o;
+      }
+
+      const candidate: Order = {
+        ...o,
+        nomeComune: cleanComuneName(source.nomeComune),
+        anniAllineare: source.anniAllineare,
+        anniScadenze: source.anniScadenze,
+        servizioScadenze: source.servizioScadenze
+          ? { ...source.servizioScadenze }
+          : o.servizioScadenze,
+        altriServizi: source.altriServizi
+          ? source.altriServizi.map((s) => ({ ...s }))
+          : [],
+        costiServizi: source.costiServizi ? { ...source.costiServizi } : undefined,
+        credenziali: { ...source.credenziali },
+        referenti: source.referenti ? source.referenti.map((r) => ({ ...r })) : [],
+        emails: source.emails ? [...source.emails] : [],
+        telefoni: source.telefoni ? source.telefoni.map((t) => ({ ...t })) : [],
+        materiale: { ...source.materiale },
+        dataOraInizioLavorazione: source.dataOraInizioLavorazione,
+        dataOraAttivazione: source.dataOraAttivazione,
+        fattoStepPrecedente: source.fattoStepPrecedente,
+        dataOraReport: source.dataOraReport,
+        dataFattura: source.dataFattura,
+        haArretrati: source.haArretrati,
+        arretratiFatturati: source.arretratiFatturati,
+        anniArretrati: source.anniArretrati,
+        finito: source.finito,
+        gestionale: source.gestionale,
+        note: source.note,
+        rigaStato: source.rigaStato,
+        rigaCompletata: source.rigaCompletata,
+        rigaAnnullata: source.rigaAnnullata,
+        rigaInAttesaOrdine: source.rigaInAttesaOrdine,
+        dataInserimento: source.dataInserimento,
+        meseAcquisto: source.meseAcquisto,
+        stato: source.stato,
+        ultimoInvio: source.ultimoInvio,
+        ultimoSollecitoAt: source.ultimoSollecitoAt,
+        stepSequenzaCompletato: source.stepSequenzaCompletato,
+      };
+
+      const trackedSibling = trackOrderChanges(o, candidate);
+      updatedSiblings.push(trackedSibling);
+      return trackedSibling;
+    });
+
+    return { nextOrders, updatedSiblings };
+  };
+
+  // Order Handlers
+  const handleSaveOrder = (saved: Order, options?: { openActivationEmail?: boolean }) => {
+    pushUndoSnapshot(orders);
+    const prevOrder = orders.find((o) => o.id === saved.id);
+    const isBrandNewOrder = !prevOrder;
+    const compYear = saved.annoCompetenza || currentYear;
+    const inferredWindow = inferPeriodFromOrderDate(saved.dataInserimento, compYear);
+
+    const maxOrderedYear = extractMaxOrderedYear(saved);
+    const isArrearsOnlyOrder =
+      maxOrderedYear !== null &&
+      inferredWindow !== null &&
+      maxOrderedYear < inferredWindow.annoCompetenza;
+
+    let normalizedSaved: Order = inferredWindow
+      ? { ...saved, meseAcquisto: inferredWindow.meseAcquistoLabel }
+      : saved;
+
+    if (
+      isBrandNewOrder &&
+      isArrearsOnlyOrder &&
+      inferredWindow &&
+      normalizedSaved.annoCompetenza !== maxOrderedYear
+    ) {
+      normalizedSaved = {
+        ...normalizedSaved,
+        annoCompetenza: inferredWindow.annoCompetenza,
+        trimestre: inferredWindow.trimestre,
+        haArretrati: true,
+      };
+    } else if (
+      isBrandNewOrder &&
+      isArrearsOnlyOrder &&
+      normalizedSaved.annoCompetenza === maxOrderedYear
+    ) {
+      normalizedSaved = {
+        ...normalizedSaved,
+        trimestre: 'T4_GENNAIO',
+        haArretrati: true,
+      };
+    }
+
+    const trackedSaved = trackOrderChanges(prevOrder, normalizedSaved);
+
+    let createdFutureOrder: Order | null = null;
+    let createdArrearsArchiveOrder: Order | null = null;
+    let updatedExistingFutureOrder: Order | null = null;
+
+    let nextOrders = [...orders];
+    const idx = nextOrders.findIndex((o) => o.id === trackedSaved.id);
+    if (idx >= 0) {
+      nextOrders[idx] = trackedSaved;
+    } else {
+      nextOrders = [trackedSaved, ...nextOrders];
+    }
+
+    const isPropagable =
+      !trackedSaved.cestinato &&
+      trackedSaved.rigaStato !== 'Annullato' &&
+      !trackedSaved.rigaAnnullata;
+
+    // Arrears-only dual placement (e.g. 2014 - 2025 inserted in 2026):
+    // Must appear BOTH in the quarter corresponding to dataInserimento (e.g. Q4 2026 or Q1 2026)
+    // AND in Q4 of the last ordered year (e.g. Q4 2025).
+    if (isPropagable && isArrearsOnlyOrder && inferredWindow && maxOrderedYear !== null) {
+      const normSavedName = cleanComuneName(trackedSaved.nomeComune).toLowerCase();
+      const targetPeriods: Array<{ year: number; quarter: Trimestre; role: 'archive' | 'working' }> = [
+        { year: maxOrderedYear, quarter: 'T4_GENNAIO', role: 'archive' },
+        {
+          year: inferredWindow.annoCompetenza,
+          quarter: inferredWindow.trimestre,
+          role: 'working',
+        },
+      ];
+
+      for (const target of targetPeriods) {
+        if (
+          trackedSaved.annoCompetenza === target.year &&
+          trackedSaved.trimestre === target.quarter
+        ) {
+          continue;
+        }
+        const alreadyInTarget = nextOrders.some(
           (o) =>
             !o.cestinato &&
             cleanComuneName(o.nomeComune).toLowerCase() === normSavedName &&
-            o.annoCompetenza === nextYear &&
-            o.trimestre === targetQuarter
+            o.annoCompetenza === target.year &&
+            o.trimestre === target.quarter
         );
-        if (existingFutureIdx < 0) {
-          existingFutureIdx = next.findIndex(
+        const wasTrashedInTarget =
+          !isBrandNewOrder &&
+          nextOrders.some(
             (o) =>
-              !o.cestinato &&
+              Boolean(o.cestinato) &&
               cleanComuneName(o.nomeComune).toLowerCase() === normSavedName &&
-              o.annoCompetenza === nextYear
+              o.annoCompetenza === target.year &&
+              o.trimestre === target.quarter
           );
-        }
-
-        const updatedAnniAll = checkServiceCoversYear(trackedSaved.anniAllineare, nextYear)
-          ? advanceYearRange(trackedSaved.anniAllineare, nextYear)
-          : '-';
-        const updatedAnniScad = checkServiceCoversYear(trackedSaved.anniScadenze, nextYear)
-          ? advanceYearRange(trackedSaved.anniScadenze, nextYear)
-          : 'Non acquistato';
-        const updatedScadAcq: 'Sì' | 'No' = checkServiceCoversYear(trackedSaved.anniScadenze, nextYear) ? 'Sì' : 'No';
-
-        if (existingFutureIdx >= 0) {
-          const prevFuture = next[existingFutureIdx];
-          const didYearRangeChange =
-            !prevOrder ||
-            prevOrder.anniAllineare !== trackedSaved.anniAllineare ||
-            prevOrder.anniScadenze !== trackedSaved.anniScadenze;
-          const futureDiffers =
-            prevFuture.anniAllineare !== updatedAnniAll ||
-            prevFuture.anniScadenze !== updatedAnniScad ||
-            prevFuture.servizioScadenze?.acquistato !== updatedScadAcq;
-
-          if (didYearRangeChange && futureDiffers) {
-            updatedExistingFutureOrder = trackOrderChanges(prevFuture, {
-              ...prevFuture,
-              anniAllineare: updatedAnniAll,
-              anniScadenze: updatedAnniScad,
-              servizioScadenze: {
-                acquistato: updatedScadAcq,
-                completato: prevFuture.servizioScadenze?.completato || 'No',
-              },
-            });
-            next[existingFutureIdx] = updatedExistingFutureOrder;
-          }
-        } else {
-          const seqState = createPeriodOrderSequenceState(next, nextYear, targetQuarter);
-          const futureOrderId = allocateNextPeriodOrderId(seqState);
-          createdFutureOrder = trackOrderChanges(undefined, {
-            id: futureOrderId,
-            nomeComune: cleanComuneName(trackedSaved.nomeComune),
-            anniAllineare: updatedAnniAll,
-            anniScadenze: updatedAnniScad,
-            annoCompetenza: nextYear,
-            trimestre: targetQuarter,
-            servizioScadenze: {
-              acquistato: updatedScadAcq,
-              completato: 'No',
-            },
+        if (!alreadyInTarget && !wasTrashedInTarget) {
+          const seqState = createPeriodOrderSequenceState(
+            nextOrders,
+            target.year,
+            target.quarter
+          );
+          const companionId = allocateNextPeriodOrderId(seqState);
+          const qTargetLabel =
+            TRIMESTRI.find((t) => t.id === target.quarter)?.nome || target.quarter;
+          const companionOrder = trackOrderChanges(undefined, {
+            ...trackedSaved,
+            id: companionId,
+            annoCompetenza: target.year,
+            trimestre: target.quarter,
+            haArretrati: true,
             credenziali: { ...trackedSaved.credenziali },
-            referenti: trackedSaved.referenti ? trackedSaved.referenti.map((r) => ({ ...r })) : [],
+            referenti: trackedSaved.referenti
+              ? trackedSaved.referenti.map((r) => ({ ...r }))
+              : [],
             emails: trackedSaved.emails ? [...trackedSaved.emails] : [],
-            telefoni: trackedSaved.telefoni ? trackedSaved.telefoni.map((t) => ({ ...t })) : [],
-            altriServizi: [],
-            materiale: createCleanMaterial(),
-            dataOraAttivazione: undefined,
-            fattoStepPrecedente: 'No',
-            dataOraReport: undefined,
-            dataFattura: undefined,
-            haArretrati: false,
-            finito: 'No',
-            gestionale: trackedSaved.gestionale,
-            note: trackedSaved.note,
-            rigaStato: 'InCorso',
-            rigaCompletata: false,
-            rigaAnnullata: false,
-            dataInserimento: new Date().toISOString().split('T')[0],
-            stato: 'In attesa materiale',
+            telefoni: trackedSaved.telefoni
+              ? trackedSaved.telefoni.map((t) => ({ ...t }))
+              : [],
+            altriServizi: trackedSaved.altriServizi
+              ? trackedSaved.altriServizi.map((s) => ({ ...s }))
+              : [],
+            costiServizi: trackedSaved.costiServizi
+              ? { ...trackedSaved.costiServizi }
+              : undefined,
+            materiale: { ...trackedSaved.materiale },
+            storicoModifiche: [
+              {
+                id: `ARR-${Date.now()}-${target.year}`,
+                dataOra: formatNowIT().dataOra,
+                isoTs: formatNowIT().isoTs,
+                tipo: 'creazione' as const,
+                titolo:
+                  target.role === 'archive'
+                    ? `Collegato a ultimo anno ordine (${target.year} · ${qTargetLabel})`
+                    : `Inserito in finestra lavorazione (${target.year} · ${qTargetLabel})`,
+                dettaglio: `Ordine di soli arretrati (${trackedSaved.anniAllineare !== '-' ? trackedSaved.anniAllineare : trackedSaved.anniScadenze}) con data ordine ${trackedSaved.dataInserimento}.`,
+              },
+            ],
           });
-          next = [createdFutureOrder, ...next];
-          setPeriodNotification({
-            message: `Ente ${cleanComuneName(trackedSaved.nomeComune)} ribaltato nel ${nextYear}!`,
-            sub: `Inserito automaticamente nel ${targetQuarter} in base alla finestra di acquisto.`,
-          });
-          setTimeout(() => setPeriodNotification(null), 5000);
+          nextOrders = [companionOrder, ...nextOrders];
+          createdArrearsArchiveOrder = companionOrder;
         }
       }
+    }
 
-      return next;
-    });
+    // Future year auto-propagation logic:
+    // Only create/update next-year entry for active non-cancelled orders, deterministically and without overwriting existing contacts/credentials
+    const nextYear = (trackedSaved.annoCompetenza || currentYear) + 1;
+    const coversNextYear =
+      isPropagable &&
+      (checkServiceCoversYear(trackedSaved.anniAllineare, nextYear) ||
+        checkServiceCoversYear(trackedSaved.anniScadenze, nextYear));
+
+    if (coversNextYear) {
+      const normSavedName = cleanComuneName(trackedSaved.nomeComune).toLowerCase();
+      const inferredQuarter = inferPeriodFromOrderDate(
+        trackedSaved.dataInserimento,
+        trackedSaved.annoCompetenza || currentYear
+      );
+      const targetQuarter = inferredQuarter
+        ? inferredQuarter.trimestre
+        : trackedSaved.meseAcquisto
+        ? determineTargetQuarterFromAcquisition(
+            trackedSaved.meseAcquisto,
+            trackedSaved.annoCompetenza || currentYear
+          )
+        : trackedSaved.trimestre;
+
+      // Search across ALL quarters of nextYear (active orders only) so cross-quarter duplicates are never created
+      let existingFutureIdx = nextOrders.findIndex(
+        (o) =>
+          !o.cestinato &&
+          cleanComuneName(o.nomeComune).toLowerCase() === normSavedName &&
+          o.annoCompetenza === nextYear &&
+          o.trimestre === targetQuarter
+      );
+      if (existingFutureIdx < 0) {
+        existingFutureIdx = nextOrders.findIndex(
+          (o) =>
+            !o.cestinato &&
+            cleanComuneName(o.nomeComune).toLowerCase() === normSavedName &&
+            o.annoCompetenza === nextYear
+        );
+      }
+
+      const updatedAnniAll = checkServiceCoversYear(trackedSaved.anniAllineare, nextYear)
+        ? advanceYearRange(trackedSaved.anniAllineare, nextYear)
+        : '-';
+      const updatedAnniScad = checkServiceCoversYear(trackedSaved.anniScadenze, nextYear)
+        ? advanceYearRange(trackedSaved.anniScadenze, nextYear)
+        : 'Non acquistato';
+      const updatedScadAcq: 'Sì' | 'No' = checkServiceCoversYear(trackedSaved.anniScadenze, nextYear) ? 'Sì' : 'No';
+
+      if (existingFutureIdx >= 0) {
+        const prevFuture = nextOrders[existingFutureIdx];
+        const didYearRangeChange =
+          !prevOrder ||
+          prevOrder.anniAllineare !== trackedSaved.anniAllineare ||
+          prevOrder.anniScadenze !== trackedSaved.anniScadenze;
+        const futureDiffers =
+          prevFuture.anniAllineare !== updatedAnniAll ||
+          prevFuture.anniScadenze !== updatedAnniScad ||
+          prevFuture.servizioScadenze?.acquistato !== updatedScadAcq;
+
+        if (didYearRangeChange && futureDiffers) {
+          updatedExistingFutureOrder = trackOrderChanges(prevFuture, {
+            ...prevFuture,
+            anniAllineare: updatedAnniAll,
+            anniScadenze: updatedAnniScad,
+            servizioScadenze: {
+              acquistato: updatedScadAcq,
+              completato: prevFuture.servizioScadenze?.completato || 'No',
+            },
+          });
+          nextOrders[existingFutureIdx] = updatedExistingFutureOrder;
+        }
+      } else {
+        const seqState = createPeriodOrderSequenceState(nextOrders, nextYear, targetQuarter);
+        const futureOrderId = allocateNextPeriodOrderId(seqState);
+        createdFutureOrder = trackOrderChanges(undefined, {
+          id: futureOrderId,
+          nomeComune: cleanComuneName(trackedSaved.nomeComune),
+          anniAllineare: updatedAnniAll,
+          anniScadenze: updatedAnniScad,
+          annoCompetenza: nextYear,
+          trimestre: targetQuarter,
+          servizioScadenze: {
+            acquistato: updatedScadAcq,
+            completato: 'No',
+          },
+          credenziali: { ...trackedSaved.credenziali },
+          referenti: trackedSaved.referenti ? trackedSaved.referenti.map((r) => ({ ...r })) : [],
+          emails: trackedSaved.emails ? [...trackedSaved.emails] : [],
+          telefoni: trackedSaved.telefoni ? trackedSaved.telefoni.map((t) => ({ ...t })) : [],
+          altriServizi: [],
+          materiale: createCleanMaterial(),
+          dataOraAttivazione: undefined,
+          fattoStepPrecedente: 'No',
+          dataOraReport: undefined,
+          dataFattura: undefined,
+          haArretrati: false,
+          finito: 'No',
+          gestionale: trackedSaved.gestionale,
+          note: trackedSaved.note,
+          rigaStato: 'InCorso',
+          rigaCompletata: false,
+          rigaAnnullata: false,
+          dataInserimento: new Date().toISOString().split('T')[0],
+          stato: 'In attesa materiale',
+        });
+        nextOrders = [createdFutureOrder, ...nextOrders];
+      }
+    }
+
+    const skipSyncIds = new Set<string>();
+    if (createdArrearsArchiveOrder) skipSyncIds.add(createdArrearsArchiveOrder.id);
+    if (createdFutureOrder) skipSyncIds.add(createdFutureOrder.id);
+    if (updatedExistingFutureOrder) skipSyncIds.add(updatedExistingFutureOrder.id);
+
+    const siblingSyncResult = syncOrderToArrearsSiblings(
+      nextOrders,
+      trackedSaved,
+      prevOrder,
+      skipSyncIds
+    );
+    nextOrders = siblingSyncResult.nextOrders;
+    const syncedArrearsSiblings = siblingSyncResult.updatedSiblings;
+
+    setOrders(nextOrders);
+
+    // For brand new orders: switch main view to the order's year/quarter and clear blocking filters so it always appears immediately
+    if (isBrandNewOrder) {
+      setActiveTab('ordini');
+      setCurrentYear(trackedSaved.annoCompetenza);
+      setCurrentQuarter(trackedSaved.trimestre);
+      setNewOrderResetTrigger((c) => c + 1);
+    }
+
+    const qLabelSaved =
+      TRIMESTRI.find((t) => t.id === trackedSaved.trimestre)?.nome || trackedSaved.trimestre;
+    if (createdArrearsArchiveOrder) {
+      const qLabelCompanion =
+        TRIMESTRI.find((t) => t.id === createdArrearsArchiveOrder!.trimestre)?.nome ||
+        createdArrearsArchiveOrder.trimestre;
+      setPeriodNotification({
+        message: `${cleanComuneName(trackedSaved.nomeComune)} inserito in ${trackedSaved.annoCompetenza} (${qLabelSaved})`,
+        sub: `Ordine soli arretrati collegato automaticamente anche in ${createdArrearsArchiveOrder.annoCompetenza} (${qLabelCompanion}).`,
+      });
+      setTimeout(() => setPeriodNotification(null), 6000);
+    } else if (createdFutureOrder) {
+      const qLabelFuture =
+        TRIMESTRI.find((t) => t.id === createdFutureOrder!.trimestre)?.nome ||
+        createdFutureOrder.trimestre;
+      setPeriodNotification({
+        message: `${cleanComuneName(trackedSaved.nomeComune)} salvato in ${trackedSaved.annoCompetenza} (${qLabelSaved})`,
+        sub: `Ribaltato automaticamente anche nel ${createdFutureOrder.annoCompetenza} (${qLabelFuture}) in base alla data ordine.`,
+      });
+      setTimeout(() => setPeriodNotification(null), 5500);
+    } else if (isBrandNewOrder) {
+      setPeriodNotification({
+        message: `Ordine inserito: ${cleanComuneName(trackedSaved.nomeComune)}`,
+        sub: `Visualizzato in ${trackedSaved.annoCompetenza} · ${qLabelSaved}.`,
+      });
+      setTimeout(() => setPeriodNotification(null), 4500);
+    }
 
     if (cloudUser && activeWorkspaceUid) {
       const uid = activeWorkspaceUid;
-      upsertOrderInCloud(
-        uid,
-        trackedSaved,
-        cloudOrderIdsRef.current.has(sanitizeDocId(trackedSaved.id)),
-        activeAuthorizedEmails
-      ).catch(console.error);
+      const syncOneOrder = (ord: Order, isKnownInCloud: boolean) => {
+        const safeId = sanitizeDocId(ord.id);
+        pendingCloudUpsertsRef.current.set(safeId, ord);
+        upsertOrderInCloud(uid, ord, isKnownInCloud, activeAuthorizedEmails)
+          .then(() => {
+            cloudOrderIdsRef.current.add(safeId);
+            pendingCloudUpsertsRef.current.delete(safeId);
+          })
+          .catch((err) => {
+            console.error('Errore salvataggio ordine su Cloud:', err);
+            setCloudStatus('error');
+            setPeriodNotification({
+              message: `Ordine salvato localmente, ma errore sincronizzazione Cloud`,
+              sub: `${cleanComuneName(ord.nomeComune)} resta visibile su questo browser. Verifica connessione/permessi Google.`,
+            });
+            setTimeout(() => setPeriodNotification(null), 6500);
+          });
+      };
+
+      syncOneOrder(trackedSaved, cloudOrderIdsRef.current.has(sanitizeDocId(trackedSaved.id)));
+      if (createdArrearsArchiveOrder) {
+        syncOneOrder(createdArrearsArchiveOrder, false);
+      }
       if (updatedExistingFutureOrder) {
-        const f = updatedExistingFutureOrder as Order;
-        upsertOrderInCloud(
-          uid,
-          f,
-          cloudOrderIdsRef.current.has(sanitizeDocId(f.id)),
-          activeAuthorizedEmails
-        ).catch(console.error);
+        syncOneOrder(
+          updatedExistingFutureOrder,
+          cloudOrderIdsRef.current.has(sanitizeDocId(updatedExistingFutureOrder.id))
+        );
       }
       if (createdFutureOrder) {
-        const c = createdFutureOrder as Order;
-        upsertOrderInCloud(uid, c, false, activeAuthorizedEmails).catch(console.error);
+        syncOneOrder(createdFutureOrder, false);
       }
+      for (const sib of syncedArrearsSiblings) {
+        syncOneOrder(sib, cloudOrderIdsRef.current.has(sanitizeDocId(sib.id)));
+      }
+    }
+
+    if (options?.openActivationEmail) {
+      handleOpenSendEmail(trackedSaved, 'Avvio');
     }
   };
 
@@ -1526,7 +1901,8 @@ export default function App() {
   };
 
   // Email Send Trigger Handler
-  const handleOpenSendEmail = (order: Order) => {
+  const handleOpenSendEmail = (order: Order, preferredCategory?: TemplateCategoria) => {
+    setSendEmailPreferredCategory(preferredCategory);
     setSendEmailTargetOrder(order);
     setIsSendEmailModalOpen(true);
   };
@@ -1535,22 +1911,34 @@ export default function App() {
     setLogs((prev) => [newLog, ...prev]);
 
     const affectedOrders: Order[] = [];
-    // Scope ultimoInvio update to targetOrderId (or active non-trashed orders in the current year)
-    setOrders((prev) =>
-      prev.map((o) => {
-        const isMatch = targetOrderId
-          ? o.id === targetOrderId
-          : !o.cestinato &&
-            (o.annoCompetenza || currentYear) === currentYear &&
-            (o.emails?.includes(newLog.email) || o.nomeComune === newLog.comune);
-        if (isMatch) {
-          const updated = { ...o, ultimoInvio: newLog.dataInvio };
-          affectedOrders.push(updated);
-          return updated;
+    const primaryUpdated: Array<{ prev: Order; next: Order }> = [];
+
+    let nextOrders = orders.map((o) => {
+      const isMatch = targetOrderId
+        ? o.id === targetOrderId
+        : !o.cestinato &&
+          (o.annoCompetenza || currentYear) === currentYear &&
+          (o.emails?.includes(newLog.email) || o.nomeComune === newLog.comune);
+      if (isMatch) {
+        const updated = { ...o, ultimoInvio: newLog.dataInvio };
+        affectedOrders.push(updated);
+        primaryUpdated.push({ prev: o, next: updated });
+        return updated;
+      }
+      return o;
+    });
+
+    for (const item of primaryUpdated) {
+      const sibRes = syncOrderToArrearsSiblings(nextOrders, item.next, item.prev);
+      nextOrders = sibRes.nextOrders;
+      for (const sib of sibRes.updatedSiblings) {
+        if (!affectedOrders.some((a) => a.id === sib.id)) {
+          affectedOrders.push(sib);
         }
-        return o;
-      })
-    );
+      }
+    }
+
+    setOrders(nextOrders);
 
     if (cloudUser && activeWorkspaceUid) {
       const uid = activeWorkspaceUid;
@@ -1576,14 +1964,22 @@ export default function App() {
       stato: targetOrder.stato === 'In attesa materiale' ? 'Servizio attivo' : targetOrder.stato,
     };
     const tracked = trackOrderChanges(targetOrder, baseNext);
-    setOrders((prev) => prev.map((o) => (o.id === targetOrder.id ? tracked : o)));
+    let nextOrders = orders.map((o) => (o.id === targetOrder.id ? tracked : o));
+    const sibRes = syncOrderToArrearsSiblings(nextOrders, tracked, targetOrder);
+    nextOrders = sibRes.nextOrders;
+
+    setOrders(nextOrders);
+    setSendEmailTargetOrder((prev) => (prev && prev.id === targetOrder.id ? tracked : prev));
     if (cloudUser && activeWorkspaceUid) {
-      upsertOrderInCloud(
-        activeWorkspaceUid,
-        tracked,
-        cloudOrderIdsRef.current.has(sanitizeDocId(tracked.id)),
-        activeAuthorizedEmails
-      ).catch(console.error);
+      const toSync = [tracked, ...sibRes.updatedSiblings];
+      for (const ord of toSync) {
+        upsertOrderInCloud(
+          activeWorkspaceUid,
+          ord,
+          cloudOrderIdsRef.current.has(sanitizeDocId(ord.id)),
+          activeAuthorizedEmails
+        ).catch(console.error);
+      }
     }
   };
 
@@ -1765,7 +2161,7 @@ export default function App() {
       />
 
       {/* Main Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-6">
         {activeTab === 'ordini' && (
           <OrdersTab
             orders={activeOrders}
@@ -1789,6 +2185,7 @@ export default function App() {
             canUndo={undoStack.length > 0}
             onUndo={handleUndo}
             openImportTrigger={openImportTrigger}
+            newOrderResetTrigger={newOrderResetTrigger}
           />
         )}
 
@@ -1839,6 +2236,8 @@ export default function App() {
             currentQuarter={currentQuarter}
             outlookSenderEmail={outlookSenderEmail}
             onChangeOutlookSenderEmail={setOutlookSenderEmail}
+            securityConfig={effectiveSecurityConfig}
+            onOpenSecurityModal={() => setIsAdminSecurityModalOpen(true)}
           />
         )}
 
@@ -1884,12 +2283,15 @@ export default function App() {
         initialOrder={editingOrder}
         currentYear={currentYear}
         currentQuarter={currentQuarter}
-        allOrders={activeOrders}
+        allOrders={orders}
       />
 
       <SendEmailModal
         isOpen={isSendEmailModalOpen}
-        onClose={() => setIsSendEmailModalOpen(false)}
+        onClose={() => {
+          setIsSendEmailModalOpen(false);
+          setSendEmailPreferredCategory(undefined);
+        }}
         order={sendEmailTargetOrder}
         templates={templates}
         placeholders={placeholders}
@@ -1897,6 +2299,7 @@ export default function App() {
         onChangeOutlookSenderEmail={setOutlookSenderEmail}
         onLogSent={handleLogSent}
         onUpdateOrderActivation={handleUpdateOrderActivation}
+        preferredCategory={sendEmailPreferredCategory}
       />
 
       <RuleModal
@@ -1941,22 +2344,9 @@ export default function App() {
         sharedWorkEmail={sharedWorkEmail}
         driveTargetsCount={driveTargets.filter((t) => t.autoSync).length + localHandles.length}
         outlookSenderEmail={outlookSenderEmail}
-        securityConfig={effectiveSecurityConfig}
         onCloudSignIn={handleCloudSignIn}
         onSaveSharedWorkEmail={handleSaveSharedWorkEmail}
         onOpenDriveSync={() => setIsDriveSyncModalOpen(true)}
-        onOpenSecurityModal={() => setIsAdminSecurityModalOpen(true)}
-        onOpenPythonTab={(email) => {
-          if (email !== undefined) {
-            setOutlookSenderEmail(email);
-          }
-          if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((email ?? outlookSenderEmail).trim())) {
-            saveSetupCompleted(true);
-            setIsSetupWizardOpen(false);
-          }
-          setActiveTab('python');
-        }}
-        onSaveSecurityConfig={handleSaveSecurityConfig}
         onCompleteSetup={handleCompleteSetupWizard}
       />
 
@@ -2023,7 +2413,7 @@ export default function App() {
 
       {/* Clean quiet footer */}
       <footer className="mt-auto border-t border-slate-200 bg-white py-4 text-center text-xs text-slate-500">
-        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+        <div className="w-full px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2">
           <span className="font-semibold text-slate-700">
             PCC Desk © 2026 · Developed by Andrea Piredda
           </span>

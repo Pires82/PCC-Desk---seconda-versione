@@ -63,7 +63,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-2xs">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div className="w-full px-4 sm:px-6 lg:px-8">
         {/* Row 1: Brand on left + Utility/Action buttons aligned top-right */}
         <div className="flex items-center justify-between gap-3 py-2.5">
           {/* Brand wordmark */}
@@ -171,7 +171,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 type="button"
                 onClick={onOpenSecurityModal}
-                title="Imposta Password Programma, Passpartout & Blocco Amministratore"
+                title="Imposta Password Programma, Passepartout & Blocco Amministratore"
                 className={`flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg border transition whitespace-nowrap shrink-0 cursor-pointer ${
                   isPasswordProtected
                     ? 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
@@ -179,7 +179,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 }`}
               >
                 <Shield className={`w-3.5 h-3.5 ${isPasswordProtected ? 'text-amber-600' : 'text-slate-500'}`} />
-                <span className="hidden sm:inline">Password &amp; Passpartout</span>
+                <span className="hidden sm:inline">Password &amp; Passepartout</span>
               </button>
             )}
 
@@ -265,7 +265,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
           <button
             onClick={() => onTabChange('python')}
-            title="Sezione riservata (protetta da Passpartout) per scaricare il programma .ZIP e connettore Outlook"
+            title="Sezione riservata (protetta da Passepartout) per scaricare il programma .ZIP e connettore Outlook"
             className={`px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'python'
                 ? 'bg-slate-900 text-white font-semibold shadow-2xs'

@@ -1,5 +1,11 @@
 import { Order, EmailTemplate, AutomationRule, EmailLog, PlaceholderDefinition, DriveSyncTarget, SecurityConfig, QueuedEmail } from '../types';
 import { DEFAULT_PLACEHOLDERS } from './emailRenderer';
+import {
+  DEFAULT_ACCESS_PASSWORD_HASH,
+  DEFAULT_PASSEPARTOUT_HASH,
+  MASTER_ADMIN_EMAIL,
+  withSecurityPresetMarker,
+} from './security';
 
 const STORAGE_KEYS = {
   ORDERS: 'omniadesk_orders_v4',
@@ -8,7 +14,7 @@ const STORAGE_KEYS = {
   LOGS: 'omniadesk_logs_v4',
   PLACEHOLDERS: 'omniadesk_placeholders_v4',
   DRIVE_TARGETS: 'omniadesk_drive_targets_v4',
-  SECURITY: 'omniadesk_security_v4',
+  SECURITY: 'omniadesk_security_v5',
   OUTLOOK_SENDER: 'omniadesk_outlook_sender_v4',
   M365_SENDER: 'omniadesk_m365_sender_v4',
   FILTER_PRESETS: 'omniadesk_filter_presets_v4',
@@ -59,9 +65,12 @@ export const saveSetupCompleted = (completed: boolean): void => {
 };
 
 export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
-  adminEmail: 'birredda@gmail.com',
-  accessPasswordEnabled: false,
+  adminEmail: MASTER_ADMIN_EMAIL,
+  accessPasswordEnabled: true,
+  accessPasswordHash: DEFAULT_ACCESS_PASSWORD_HASH,
+  passepartoutHash: DEFAULT_PASSEPARTOUT_HASH,
   isLocked: false,
+  updatedBy: withSecurityPresetMarker(MASTER_ADMIN_EMAIL),
 };
 
 const LEGACY_DEMO_ORDERS_MAP = new Map<string, { comune: string; username: string }>([
@@ -274,7 +283,33 @@ export const saveLogs = (logs: EmailLog[]): void => {
 export const loadPlaceholders = (): PlaceholderDefinition[] => {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.PLACEHOLDERS);
-    return data ? JSON.parse(data) : DEFAULT_PLACEHOLDERS;
+    if (!data) return DEFAULT_PLACEHOLDERS;
+    const parsed = JSON.parse(data);
+    if (!Array.isArray(parsed)) return DEFAULT_PLACEHOLDERS;
+    let updated = false;
+    const mapped = parsed.map((p: PlaceholderDefinition) => {
+      if (p.tag?.toLowerCase() === '{{referenti}}' && p.label === 'Tutti i Referenti con Ruoli') {
+        updated = true;
+        return {
+          ...p,
+          label: 'Tutti i Referenti (solo nomi)',
+          example: 'Dott. Roberto Mariani, Dott.ssa Silvia Sala',
+        };
+      }
+      return p;
+    });
+    const annoCorrenteDef = DEFAULT_PLACEHOLDERS.find((d) => d.tag === '{{anno_corrente}}');
+    if (
+      annoCorrenteDef &&
+      !mapped.some((p: PlaceholderDefinition) => p.tag?.toLowerCase() === '{{anno_corrente}}')
+    ) {
+      mapped.push(annoCorrenteDef);
+      updated = true;
+    }
+    if (updated) {
+      localStorage.setItem(STORAGE_KEYS.PLACEHOLDERS, JSON.stringify(mapped));
+    }
+    return mapped;
   } catch (e) {
     console.error('Failed to load placeholders', e);
     return DEFAULT_PLACEHOLDERS;
@@ -311,7 +346,15 @@ export const loadSecurityConfig = (): SecurityConfig => {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.SECURITY);
     if (!data) return DEFAULT_SECURITY_CONFIG;
-    const parsed = { ...DEFAULT_SECURITY_CONFIG, ...JSON.parse(data) } as SecurityConfig;
+    const rawParsed = JSON.parse(data) as Partial<SecurityConfig>;
+    const parsed: SecurityConfig = { ...DEFAULT_SECURITY_CONFIG, ...rawParsed };
+    if (!rawParsed.accessPasswordHash) {
+      parsed.accessPasswordHash = DEFAULT_ACCESS_PASSWORD_HASH;
+      parsed.accessPasswordEnabled = true;
+    }
+    if (!rawParsed.passepartoutHash) {
+      parsed.passepartoutHash = DEFAULT_PASSEPARTOUT_HASH;
+    }
     if (!parsed.adminEmail || parsed.adminEmail.trim().toLowerCase() === 'pires82@libero.it') {
       parsed.adminEmail = DEFAULT_SECURITY_CONFIG.adminEmail;
     }

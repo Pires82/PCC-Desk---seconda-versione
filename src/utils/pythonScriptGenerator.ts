@@ -170,7 +170,7 @@ def open_desktop_webapp(url):
 
     for exe_path in _find_browser_paths():
         try:
-            subprocess.Popen([exe_path, f"--app={target_url}"], close_fds=True)
+            subprocess.Popen([exe_path, f"--app={target_url}", "--start-maximized"], close_fds=True)
             return True, f"Finestra Desktop avviata tramite {os.path.basename(exe_path)}"
         except Exception:
             continue
@@ -529,9 +529,9 @@ def build_field_values_map(order):
     tipo_cred_str = f"SPID ({creds.get('spidProvider', 'Provider non spec.')})" if is_spid else "MEF"
 
     refs = [r for r in (order.get("referenti") or []) if isinstance(r, dict) and str(r.get("nome", "")).strip()]
-    ref_names = ", ".join([str(r.get("nome", "")).strip() + (f" ({str(r.get('ruolo')).strip()})" if str(r.get("ruolo") or "").strip() else "") for r in refs]) or "Referente"
+    ref_names = ", ".join([str(r.get("nome", "")).strip() for r in refs]) or "Referente"
     ref_names_only = ", ".join([str(r.get("nome", "")).strip() for r in refs]) or "Gentili Referenti"
-    ref_bullets = "\\n".join([f"- {str(r.get('nome', '')).strip()}" + (f" ({str(r.get('ruolo')).strip()})" if str(r.get("ruolo") or "").strip() else "") for r in refs]) or "- Referente"
+    ref_bullets = "\\n".join([f"- {str(r.get('nome', '')).strip()}" for r in refs]) or "- Referente"
     primary_ref = str(refs[0].get("nome", "")).strip() if refs else "Gentile Referente"
     primary_ref_role = str(refs[0].get("ruolo") or "").strip() if refs else ""
 
@@ -605,6 +605,7 @@ def build_field_values_map(order):
         "richiestaMaterialeMancante": build_dynamic_missing_request(order),
         "gestionale": str(order.get("gestionale") or "Non specificato"),
         "annoCompetenza": str(anno),
+        "annoCorrente": str(datetime.date.today().year),
         "trimestre": str(trimestre_label),
         "nomeUtente": str(creds.get("nomeUtente", "")),
         "password": str(creds.get("password", "")),
@@ -665,6 +666,7 @@ BUILTIN_TAG_TO_FIELD = {
     "{{richiesta_materiale_mancante}}": "richiestaMaterialeMancante",
     "{{gestionale}}": "gestionale",
     "{{anno_competenza}}": "annoCompetenza",
+    "{{anno_corrente}}": "annoCorrente",
     "{{trimestre}}": "trimestre",
     "{{nome_utente}}": "nomeUtente",
     "{{password}}": "password",
@@ -860,6 +862,44 @@ def send_via_outlook(recipient, subject, body, mode="display", sender_email=None
         pythoncom.CoUninitialize()
 
 
+def is_service_value_purchased(val):
+    clean = str(val or "").strip().lower()
+    if not clean or clean in ("-", "no", "nessuno", "n/a") or clean.startswith("non acquistat"):
+        return False
+    return True
+
+
+def is_allineamento_acquistato(order):
+    return is_service_value_purchased(order.get("anniAllineare"))
+
+
+def is_scadenze_acquistato(order):
+    scad = order.get("servizioScadenze") or {}
+    if scad.get("acquistato") == "No":
+        return False
+    clean = str(order.get("anniScadenze") or "").strip().lower()
+    if clean.startswith("non acquistat") or clean in ("-", "no", "nessuno", "n/a"):
+        return False
+    if scad.get("acquistato") == "Sì":
+        return True
+    return bool(clean)
+
+
+def is_altri_servizi_acquistato(order):
+    for s in (order.get("altriServizi") or []):
+        if isinstance(s, dict) and str(s.get("nome") or "").strip():
+            return True
+    costi = order.get("costiServizi") or {}
+    if str(costi.get("altriServiziNome") or "").strip():
+        return True
+    try:
+        if float(costi.get("importoAltriServizi") or 0) > 0:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def matches_material_condition(order, cond, solo_non_inviato=True):
     effective = cond or ("tutti" if solo_non_inviato is False else "qualsiasi_mancante")
     mat = order.get("materiale") or {}
@@ -885,6 +925,12 @@ def matches_material_condition(order, cond, solo_non_inviato=True):
         return not is_materiale_mancante(order)
     if effective == "attivazione_da_inviare":
         return not bool(str(order.get("dataOraAttivazione") or "").strip())
+    if effective == "acquistato_scadenze":
+        return is_scadenze_acquistato(order)
+    if effective == "acquistato_allineamento":
+        return is_allineamento_acquistato(order)
+    if effective == "acquistato_altri_servizi":
+        return is_altri_servizi_acquistato(order)
     return is_materiale_mancante(order)
 
 
@@ -947,7 +993,7 @@ def evaluate_rule_for_order(
     seq_step = rule.get("sequenzaStep")
     if seq_step:
         missing = is_materiale_mancante(order)
-        if not missing and rule.get("condizioneMateriale") not in ("materiale_completo", "tutti"):
+        if not missing and rule.get("condizioneMateriale") not in ("materiale_completo", "tutti", "acquistato_scadenze", "acquistato_allineamento", "acquistato_altri_servizi"):
             return False, "Materiale verde (sequenza fermata)"
         offset = max(0, int(rule.get("giorniOffset") or 7))
         if seq_step == 1:

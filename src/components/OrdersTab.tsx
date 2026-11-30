@@ -17,6 +17,9 @@ import {
   calcolaArretratiOrdine,
   getActivationWaitDays,
   getStalledExportDays,
+  isServiceValuePurchased,
+  isAllineamentoAcquistato,
+  isScadenzeAcquistato,
 } from '../utils/emailRenderer';
 import {
   Search,
@@ -61,7 +64,7 @@ import {
   getMaterialCellStatus,
   createCleanMaterial,
   checkServiceCoversYear,
-  determineTargetQuarterFromAcquisition,
+  shouldOrderRollOver,
   isOrderLavorabile,
   stripArretratiFromYearRange,
   extractArretratiRange,
@@ -98,6 +101,7 @@ interface OrdersTabProps {
   canUndo?: boolean;
   onUndo?: () => void;
   openImportTrigger?: number;
+  newOrderResetTrigger?: number;
 }
 
 export const OrdersTab: React.FC<OrdersTabProps> = ({
@@ -122,6 +126,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   canUndo = false,
   onUndo,
   openImportTrigger = 0,
+  newOrderResetTrigger = 0,
 }) => {
   const [confirmEmptyDb, setConfirmEmptyDb] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -145,6 +150,21 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       setIsImportModalOpen(true);
     }
   }, [openImportTrigger]);
+
+  useEffect(() => {
+    if (newOrderResetTrigger > 0) {
+      setSearchTerm('');
+      setMaterialFilter('all');
+      setRowStatusFilter('all');
+      setColLavorabileFilter('all');
+      setColScadenzeFilter('all');
+      setColStepPrecFilter('all');
+      setColReportFilter('all');
+      setColFatturaFilter('all');
+      setColFinitoFilter('all');
+      setColGestionaleFilter('all');
+    }
+  }, [newOrderResetTrigger]);
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [accessToast, setAccessToast] = useState<{
@@ -558,11 +578,18 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   const handleSaveEnte = (order: Order) => {
     const cleanName = cleanComuneName(editEnteData.nomeComune);
     if (!cleanName) return;
+    const nextAnniAll = editEnteData.anniAllineare.trim() || '-';
+    const nextAnniScad = editEnteData.anniScadenze.trim() || 'Non acquistato';
+    const nextScadPurchased = isServiceValuePurchased(nextAnniScad);
     onUpdateOrder({
       ...order,
       nomeComune: cleanName,
-      anniAllineare: editEnteData.anniAllineare.trim() || '-',
-      anniScadenze: editEnteData.anniScadenze.trim() || 'Non acquistato',
+      anniAllineare: nextAnniAll,
+      anniScadenze: nextAnniScad,
+      servizioScadenze: {
+        acquistato: nextScadPurchased ? 'Sì' : 'No',
+        completato: nextScadPurchased ? order.servizioScadenze?.completato || 'No' : 'No',
+      },
     });
     setEditingEnteId(null);
   };
@@ -784,12 +811,32 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     field: 'acquistato' | 'completato',
     val: 'Sì' | 'No'
   ) => {
+    const currentlyPurchased = isScadenzeAcquistato(order);
+    const nextAcquistato: 'Sì' | 'No' = field === 'acquistato' ? val : currentlyPurchased ? 'Sì' : 'No';
+    const nextCompletato: 'Sì' | 'No' =
+      field === 'completato'
+        ? val
+        : nextAcquistato === 'No'
+        ? 'No'
+        : order.servizioScadenze?.completato || 'No';
+
+    let nextAnniScadenze = order.anniScadenze;
+    if (field === 'acquistato') {
+      if (val === 'No') {
+        nextAnniScadenze = 'Non acquistato';
+      } else if (!isServiceValuePurchased(order.anniScadenze)) {
+        nextAnniScadenze = isAllineamentoAcquistato(order)
+          ? order.anniAllineare
+          : String(order.annoCompetenza || currentYear);
+      }
+    }
+
     const updated: Order = {
       ...order,
+      anniScadenze: nextAnniScadenze,
       servizioScadenze: {
-        acquistato: order.servizioScadenze?.acquistato || 'Sì',
-        completato: order.servizioScadenze?.completato || 'No',
-        [field]: val,
+        acquistato: nextAcquistato,
+        completato: nextCompletato,
       },
     };
     onUpdateOrder(updated);
@@ -856,6 +903,21 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     new Set(currentPeriodOrders.map((o) => o.gestionale).filter(Boolean) as string[])
   ).sort((a, b) => a.localeCompare(b, 'it'));
 
+  const { usedGestionaliAll, standardOnlyGestionali } = useMemo(() => {
+    const seen = new Map<string, string>();
+    orders.forEach((o) => {
+      const g = (o.gestionale || '').trim();
+      if (!g) return;
+      const key = g.toLowerCase();
+      if (!seen.has(key)) {
+        seen.set(key, g);
+      }
+    });
+    const used = Array.from(seen.values()).sort((a, b) => a.localeCompare(b, 'it'));
+    const std = COMMON_GESTIONALI.filter((g) => !seen.has(g.toLowerCase()));
+    return { usedGestionaliAll: used, standardOnlyGestionali: std };
+  }, [orders]);
+
   const hasActiveColFilters =
     colLavorabileFilter !== 'all' ||
     colScadenzeFilter !== 'all' ||
@@ -864,6 +926,12 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     colFatturaFilter !== 'all' ||
     colFinitoFilter !== 'all' ||
     colGestionaleFilter !== 'all';
+
+  const hasAnyActiveFilter =
+    Boolean(searchTerm.trim()) ||
+    materialFilter !== 'all' ||
+    rowStatusFilter !== 'all' ||
+    hasActiveColFilters;
 
   const resetColFilters = () => {
     setColLavorabileFilter('all');
@@ -883,7 +951,12 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       const allEmails = o.emails?.join(' ').toLowerCase() || '';
       const allTels = o.telefoni?.map((t) => `${t.numero} ${t.intestatario || ''}`).join(' ').toLowerCase() || '';
       const allRefs = o.referenti?.map((r) => r.nome.toLowerCase()).join(' ') || '';
-      const allSpots = o.altriServizi?.map((s) => `${s.nome} ${s.valore || ''}`).join(' ').toLowerCase() || '';
+      const allSpots = [
+        ...(o.altriServizi?.map((s) => `${s.nome} ${s.valore || ''}`) || []),
+        o.costiServizi?.altriServiziNome || '',
+      ]
+        .join(' ')
+        .toLowerCase();
       const gest = (o.gestionale || '').toLowerCase();
 
       const matchSearch =
@@ -893,7 +966,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         allRefs.includes(term) ||
         allSpots.includes(term) ||
         gest.includes(term) ||
-        o.anniAllineare.toLowerCase().includes(term);
+        (o.anniAllineare || '').toLowerCase().includes(term) ||
+        (o.anniScadenze || '').toLowerCase().includes(term);
 
       const isMancante = isMaterialeMancante(o.materiale);
       const isLavorabile = isOrderLavorabile(o);
@@ -918,7 +992,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         (colLavorabileFilter === 'si' && isLavorabile) ||
         (colLavorabileFilter === 'no' && !isLavorabile);
 
-      const scadAcq = o.servizioScadenze?.acquistato || 'Sì';
+      const scadAcq = isScadenzeAcquistato(o) ? 'Sì' : 'No';
       const scadComp = o.servizioScadenze?.completato || 'No';
       const matchColScadenze =
         colScadenzeFilter === 'all' ||
@@ -1142,14 +1216,17 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       label = `1° Trimestre (al 31/03/${nextYear})`;
     }
 
-    const impact = countRolloverImpact(currentPeriodOrders, nextYear, nextQuarter);
+    const eligibleQuarterOrders = currentPeriodOrders.filter((o) =>
+      shouldOrderRollOver(o, nextYear, nextQuarter, currentYear, orders)
+    );
+    const impact = countRolloverImpact(eligibleQuarterOrders, nextYear, nextQuarter);
     setRolloverConfirm({
       isOpen: true,
       type: 'quarter',
       targetYear: nextYear,
       targetQuarter: nextQuarter,
       targetLabel: label,
-      count: currentPeriodOrders.length,
+      count: eligibleQuarterOrders.length,
       newCount: impact.newCount,
       alreadyPresentCount: impact.alreadyPresentCount,
     });
@@ -1157,10 +1234,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
   const handleInitiateYearRollover = () => {
     const nextYear = currentYear + 1;
-    const eligibleOrders = currentPeriodOrders.filter(
-      (o) =>
-        checkServiceCoversYear(o.anniAllineare, nextYear) ||
-        checkServiceCoversYear(o.anniScadenze, nextYear)
+    const eligibleOrders = currentPeriodOrders.filter((o) =>
+      shouldOrderRollOver(o, nextYear, 'T1_APRILE', currentYear, orders)
     );
 
     const impact = countRolloverImpact(eligibleOrders, nextYear, 'T1_APRILE');
@@ -1523,7 +1598,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                 className="w-full pl-9 pr-4 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium"
               />
             </div>
-            {hasActiveColFilters && (
+            {hasAnyActiveFilter && (
               <button
                 type="button"
                 onClick={resetAllFilters}
@@ -1868,8 +1943,26 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
               {filteredAndSortedOrders.length === 0 ? (
                 <tr>
                   <td colSpan={16} className="py-12 text-center text-slate-400">
-                    <p className="text-sm font-medium">Nessun ente trovato per l'anno {currentYear} ({TRIMESTRI.find((t) => t.id === currentQuarter)?.nome})</p>
-                    <p className="text-xs mt-1">Usa "+ Nuovo Foglio Trimestrale / Annuale" o "Importa Excel" per caricare le lavorazioni.</p>
+                    {currentPeriodOrders.length > 0 && hasAnyActiveFilter ? (
+                      <div className="space-y-2">
+                        <p className="text-sm font-semibold text-slate-600">
+                          Ci sono {currentPeriodOrders.length} enti in {currentYear} ({TRIMESTRI.find((t) => t.id === currentQuarter)?.nome}), ma sono nascosti dai filtri attivi.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={resetAllFilters}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Mostra tutti gli enti (Pulisci filtri)</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="text-sm font-medium">Nessun ente trovato per l&apos;anno {currentYear} ({TRIMESTRI.find((t) => t.id === currentQuarter)?.nome})</p>
+                        <p className="text-xs mt-1">Usa &quot;+ Nuovo Ordine&quot;, &quot;Altro Periodo...&quot; o &quot;Importa Excel&quot; per caricare le lavorazioni.</p>
+                      </>
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -2069,24 +2162,55 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                               </button>
                             </div>
                             <div className="text-[11px] text-slate-700 mt-1 space-y-0.5">
-                              <div>
-                                <span className="text-slate-500 font-medium">Allineamento: </span>
-                                <span className={`font-mono font-bold ${
-                                  rowState === 'InLavorazione' ? 'text-emerald-900' : 'text-blue-900'
-                                }`}>
-                                  {order.anniAllineare || '-'}
-                                </span>
-                              </div>
-                              <div>
-                                <span className="text-slate-500 font-medium">Scadenze: </span>
-                                <span className="font-mono font-bold text-slate-800">
-                                  {order.anniScadenze || 'Non acquistato'}
-                                </span>
-                              </div>
+                              {isAllineamentoAcquistato(order) && (
+                                <div>
+                                  <span className="text-slate-500 font-medium">Allineamento: </span>
+                                  <span className={`font-mono font-bold ${
+                                    rowState === 'InLavorazione' ? 'text-emerald-900' : 'text-blue-900'
+                                  }`}>
+                                    {order.anniAllineare}
+                                  </span>
+                                </div>
+                              )}
+                              {isScadenzeAcquistato(order) && (
+                                <div>
+                                  <span className="text-slate-500 font-medium">Scadenze: </span>
+                                  <span className="font-mono font-bold text-slate-800">
+                                    {isServiceValuePurchased(order.anniScadenze)
+                                      ? order.anniScadenze
+                                      : order.annoCompetenza || currentYear}
+                                  </span>
+                                </div>
+                              )}
 
-                              {/* Servizi Spot autonomi sotto Allineamento e Scadenze */}
+                              {/* Servizi Spot autonomi sotto il nome del comune */}
+                              {(!order.altriServizi || order.altriServizi.length === 0) &&
+                                order.costiServizi?.altriServiziNome?.trim() && (
+                                  <div
+                                    className={`space-y-1 ${
+                                      isAllineamentoAcquistato(order) || isScadenzeAcquistato(order)
+                                        ? 'pt-1 mt-1 border-t border-slate-200/70'
+                                        : ''
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1 text-[10px] bg-indigo-50/80 border border-indigo-200/80 rounded px-1.5 py-0.5">
+                                      <div className="truncate">
+                                        <span className="font-bold text-indigo-900">
+                                          {order.costiServizi.altriServiziNome.trim()}:
+                                        </span>{' '}
+                                        <span className="font-mono text-indigo-800">Attivo</span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
                               {order.altriServizi && order.altriServizi.length > 0 && (
-                                <div className="pt-1 mt-1 border-t border-slate-200/70 space-y-1">
+                                <div
+                                  className={`space-y-1 ${
+                                    isAllineamentoAcquistato(order) || isScadenzeAcquistato(order)
+                                      ? 'pt-1 mt-1 border-t border-slate-200/70'
+                                      : ''
+                                  }`}
+                                >
                                   {order.altriServizi.map((spot, sIdx) => {
                                     const isEditingSpot =
                                       editingSpotTarget?.orderId === order.id && editingSpotTarget.index === sIdx;
@@ -2215,43 +2339,52 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
                       {/* 2. Servizio Scadenze (Acquistato e Completato in grassetto) */}
                       <td className="py-2.5 px-3 align-top">
-                        <div className="space-y-1.5 p-1.5 bg-white/70 rounded-lg border border-slate-200">
-                          <div className="flex items-center justify-between gap-1 text-[11px]">
-                            <span className="font-bold text-slate-800">Acquistato:</span>
-                            <select
-                              value={order.servizioScadenze?.acquistato || 'Sì'}
-                              onChange={(e) =>
-                                handleUpdateScadenzeItem(order, 'acquistato', e.target.value as 'Sì' | 'No')
-                              }
-                              className={`px-1.5 py-0.5 font-bold rounded-md border text-[11px] cursor-pointer ${
-                                order.servizioScadenze?.acquistato === 'Sì'
-                                    ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                    : 'bg-amber-100 text-amber-900 border-amber-300'
-                              }`}
-                            >
-                              <option value="Sì">Sì</option>
-                              <option value="No">No</option>
-                            </select>
-                          </div>
+                        {(() => {
+                          const scadAcqVal: 'Sì' | 'No' = isScadenzeAcquistato(order) ? 'Sì' : 'No';
+                          const scadCompVal: 'Sì' | 'No' =
+                            order.servizioScadenze?.completato === 'Sì' ? 'Sì' : 'No';
+                          return (
+                            <div className="space-y-1.5 p-1.5 bg-white/70 rounded-lg border border-slate-200">
+                              <div className="flex items-center justify-between gap-1 text-[11px]">
+                                <span className="font-bold text-slate-800">Acquistato:</span>
+                                <select
+                                  value={scadAcqVal}
+                                  onChange={(e) =>
+                                    handleUpdateScadenzeItem(order, 'acquistato', e.target.value as 'Sì' | 'No')
+                                  }
+                                  className={`px-1.5 py-0.5 font-bold rounded-md border text-[11px] cursor-pointer ${
+                                    scadAcqVal === 'Sì'
+                                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                      : 'bg-amber-100 text-amber-900 border-amber-300'
+                                  }`}
+                                >
+                                  <option value="Sì">Sì</option>
+                                  <option value="No">No</option>
+                                </select>
+                              </div>
 
-                          <div className="flex items-center justify-between gap-1 text-[11px]">
-                            <span className="font-bold text-slate-800">Completato:</span>
-                            <select
-                              value={order.servizioScadenze?.completato || 'No'}
-                              onChange={(e) =>
-                                handleUpdateScadenzeItem(order, 'completato', e.target.value as 'Sì' | 'No')
-                              }
-                              className={`px-1.5 py-0.5 font-bold rounded-md border text-[11px] cursor-pointer ${
-                                order.servizioScadenze?.completato === 'Sì'
-                                    ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                    : 'bg-amber-100 text-amber-900 border-amber-300'
-                              }`}
-                            >
-                              <option value="Sì">Sì</option>
-                              <option value="No">No</option>
-                            </select>
-                          </div>
-                        </div>
+                              {scadAcqVal === 'Sì' && (
+                                <div className="flex items-center justify-between gap-1 text-[11px]">
+                                  <span className="font-bold text-slate-800">Completato:</span>
+                                  <select
+                                    value={scadCompVal}
+                                    onChange={(e) =>
+                                      handleUpdateScadenzeItem(order, 'completato', e.target.value as 'Sì' | 'No')
+                                    }
+                                    className={`px-1.5 py-0.5 font-bold rounded-md border text-[11px] cursor-pointer ${
+                                      scadCompVal === 'Sì'
+                                        ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                        : 'bg-amber-100 text-amber-900 border-amber-300'
+                                    }`}
+                                  >
+                                    <option value="Sì">Sì</option>
+                                    <option value="No">No</option>
+                                  </select>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* 3. Credenziali Accesso (MEF o SPID con Fornitore) - Modifica rapida inline */}
@@ -3501,14 +3634,35 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                               className="w-full px-1.5 py-0.5 text-[11px] font-bold text-slate-900 bg-white border border-slate-300 rounded hover:border-slate-400 focus:border-blue-500 cursor-pointer"
                             >
                               <option value="" className="font-normal">- Non impostato -</option>
-                              {COMMON_GESTIONALI.map((g) => (
-                                <option key={g} value={g} className="font-bold">
-                                  {g}
-                                </option>
-                              ))}
-                              {order.gestionale && !COMMON_GESTIONALI.includes(order.gestionale) && (
-                                <option value={order.gestionale} className="font-bold">{order.gestionale} (Personalizzato)</option>
+                              {usedGestionaliAll.length > 0 && (
+                                <optgroup label="Suggeriti (già inseriti)">
+                                  {usedGestionaliAll.map((g) => (
+                                    <option key={`used-${g}`} value={g} className="font-bold">
+                                      {g}
+                                    </option>
+                                  ))}
+                                </optgroup>
                               )}
+                              {standardOnlyGestionali.length > 0 && (
+                                <optgroup label={usedGestionaliAll.length > 0 ? 'Altri gestionali comuni' : 'Gestionali comuni'}>
+                                  {standardOnlyGestionali.map((g) => (
+                                    <option key={`std-${g}`} value={g} className="font-bold">
+                                      {g}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {order.gestionale &&
+                                !usedGestionaliAll.some(
+                                  (g) => g.toLowerCase() === order.gestionale?.trim().toLowerCase()
+                                ) &&
+                                !standardOnlyGestionali.some(
+                                  (g) => g.toLowerCase() === order.gestionale?.trim().toLowerCase()
+                                ) && (
+                                  <option value={order.gestionale} className="font-bold">
+                                    {order.gestionale}
+                                  </option>
+                                )}
                               <option value="__CUSTOM__" className="font-normal">✏️ Digita altro...</option>
                             </select>
                             <button

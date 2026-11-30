@@ -3,7 +3,7 @@ import { SecurityConfig } from '../types';
 import {
   MASTER_ADMIN_EMAIL,
   verifyAccessPassword,
-  verifyAdminPassepartout,
+  verifyPassepartoutCode,
   isVerifiedGoogleAdmin,
 } from '../utils/security';
 import { ShieldAlert, Lock, KeyRound, Mail, Eye, EyeOff, ArrowRight, ShieldCheck } from 'lucide-react';
@@ -46,7 +46,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     if (securityConfig.isLocked) {
-      setErrorMsg('Il programma è bloccato dall\'amministratore. Utilizza il Passpartout.');
+      setErrorMsg('Il programma è bloccato dall\'amministratore. Utilizza il Passepartout.');
       return;
     }
     setSubmitting(true);
@@ -67,23 +67,18 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     e.preventDefault();
     setErrorMsg(null);
 
-    if (adminEmailInput.trim().toLowerCase() !== MASTER_ADMIN_EMAIL.toLowerCase()) {
-      setErrorMsg(`Accesso amministratore consentito esclusivamente a ${MASTER_ADMIN_EMAIL}.`);
-      return;
-    }
-
     if (!securityConfig.passepartoutHash && !googleAdminVerified) {
       setErrorMsg(
-        `Passpartout non ancora configurato. Accedi con Google (${MASTER_ADMIN_EMAIL}) per sbloccare e impostarlo.`
+        `Passepartout non ancora configurato. Accedi con Google (${MASTER_ADMIN_EMAIL}) per sbloccare e impostarlo.`
       );
       return;
     }
 
     setSubmitting(true);
     try {
-      const ok = await verifyAdminPassepartout(adminEmailInput, passepartoutInput, securityConfig);
+      const ok = await verifyPassepartoutCode(passepartoutInput, securityConfig);
       if (!ok) {
-        setErrorMsg(`Credenziali Passpartout non valide per ${MASTER_ADMIN_EMAIL}.`);
+        setErrorMsg('Passepartout non valido. Riprova.');
         return;
       }
       setPassepartoutInput('');
@@ -130,7 +125,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               <p className="text-xs text-white/80 mt-0.5">
                 {isSystemLocked
                   ? `Blocco amministrativo attivo (${MASTER_ADMIN_EMAIL})`
-                  : 'Inserisci la password di accesso o usa il Passpartout amministratore'}
+                  : 'Inserisci la password di accesso o usa il Passepartout amministratore'}
               </p>
               <p className="text-[11px] text-blue-200 font-semibold mt-1">
                 Developed by Andrea Piredda
@@ -184,7 +179,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Passpartout Admin
+              Passepartout Admin
             </button>
           </div>
         )}
@@ -272,7 +267,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Passpartout Amministratore
+                    Passepartout Amministratore
                   </label>
                   <div className="relative">
                     <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -280,7 +275,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                       type={showPassepartout ? 'text' : 'password'}
                       value={passepartoutInput}
                       onChange={(e) => setPassepartoutInput(e.target.value)}
-                      placeholder={`Inserisci il Passpartout di ${MASTER_ADMIN_EMAIL}...`}
+                      placeholder={`Inserisci il Passepartout di ${MASTER_ADMIN_EMAIL}...`}
                       autoFocus
                       required
                       className="w-full pl-9 pr-10 py-2 text-sm border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600"
@@ -314,7 +309,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   }`}
                 >
                   <span>
-                    {isSystemLocked ? 'Sblocca Tutto con Passpartout' : 'Accedi con Passpartout Admin'}
+                    {isSystemLocked ? 'Sblocca Tutto con Passepartout' : 'Accedi con Passepartout Admin'}
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>

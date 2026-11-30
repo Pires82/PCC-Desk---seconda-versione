@@ -3,8 +3,7 @@ import { SecurityConfig } from '../types';
 import {
   MASTER_ADMIN_EMAIL,
   sha256Hex,
-  verifyAdminPassepartout,
-  isVerifiedGoogleAdmin,
+  verifyPassepartoutCode,
 } from '../utils/security';
 import {
   X,
@@ -35,7 +34,6 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   cloudUserEmail,
   onSaveSecurityConfig,
 }) => {
-  const googleAdminVerified = isVerifiedGoogleAdmin(cloudUserEmail);
   const [adminUnlocked, setAdminUnlocked] = useState(false);
 
   // Admin Gate inputs
@@ -65,8 +63,8 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setAdminUnlocked(googleAdminVerified);
-      setEmailInput(securityConfig.adminEmail || MASTER_ADMIN_EMAIL);
+      setAdminUnlocked(false);
+      setEmailInput(cloudUserEmail || securityConfig.adminEmail || MASTER_ADMIN_EMAIL);
       setGatePassepartout('');
       setSetupPassepartout('');
       setSetupPassepartoutConfirm('');
@@ -82,7 +80,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       setConfirmEmergencyLock(false);
       setStatusMessage(null);
     }
-  }, [isOpen, googleAdminVerified, securityConfig.lockReason, securityConfig.adminEmail]);
+  }, [isOpen, cloudUserEmail, securityConfig.lockReason, securityConfig.adminEmail]);
 
   if (!isOpen) return null;
 
@@ -102,12 +100,12 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
     if (setupPassepartout.trim().length < 4) {
       setStatusMessage({
         type: 'err',
-        text: 'Il Passpartout amministratore deve avere almeno 4 caratteri.',
+        text: 'Il Passepartout amministratore deve avere almeno 4 caratteri.',
       });
       return;
     }
     if (setupPassepartout.trim() !== setupPassepartoutConfirm.trim()) {
-      setStatusMessage({ type: 'err', text: 'I due Passpartout non coincidono.' });
+      setStatusMessage({ type: 'err', text: 'I due Passepartout non coincidono.' });
       return;
     }
 
@@ -146,8 +144,8 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
     setStatusMessage({
       type: 'ok',
       text: nextAccessEnabled
-        ? 'Passpartout e Password del Programma configurati e salvati! Ora puoi anche scaricare il pacchetto .ZIP.'
-        : 'Passpartout configurato! Ora puoi accedere al pannello completo e scaricare il pacchetto .ZIP.',
+        ? 'Passepartout e Password del Programma configurati e salvati! Ora puoi anche scaricare il pacchetto .ZIP.'
+        : 'Passepartout configurato! Ora puoi accedere al pannello completo e scaricare il pacchetto .ZIP.',
     });
   };
 
@@ -156,11 +154,11 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   const handleVerifyAdminGate = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMessage(null);
-    const ok = await verifyAdminPassepartout(emailInput, gatePassepartout, securityConfig);
+    const ok = await verifyPassepartoutCode(gatePassepartout, securityConfig);
     if (!ok) {
       setStatusMessage({
         type: 'err',
-        text: `Email (${effectiveAdminEmail}) o Passpartout amministratore non validi.`,
+        text: 'Passepartout non valido. Inserisci il Passepartout corretto per verificare la provenienza della modifica.',
       });
       return;
     }
@@ -217,12 +215,12 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
     if (newPassepartout.trim().length < 4) {
       setStatusMessage({
         type: 'err',
-        text: 'Il nuovo Passpartout deve contenere almeno 4 caratteri.',
+        text: 'Il nuovo Passepartout deve contenere almeno 4 caratteri.',
       });
       return;
     }
     if (newPassepartout.trim() !== confirmNewPassepartout.trim()) {
-      setStatusMessage({ type: 'err', text: 'I due Passpartout non coincidono.' });
+      setStatusMessage({ type: 'err', text: 'I due Passepartout non coincidono.' });
       return;
     }
     const hash = await sha256Hex(newPassepartout);
@@ -235,14 +233,14 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
     });
     setNewPassepartout('');
     setConfirmNewPassepartout('');
-    setStatusMessage({ type: 'ok', text: 'Passpartout amministratore aggiornato!' });
+    setStatusMessage({ type: 'ok', text: 'Passepartout amministratore aggiornato!' });
   };
 
   const handleToggleEmergencyLock = (lock: boolean) => {
-    if (lock && !securityConfig.passepartoutHash && !googleAdminVerified) {
+    if (lock && !securityConfig.passepartoutHash) {
       setStatusMessage({
         type: 'err',
-        text: 'Imposta prima un Passpartout amministratore prima di bloccare il programma, così potrai sbloccarlo!',
+        text: 'Imposta prima un Passepartout amministratore prima di bloccare il programma, così potrai sbloccarlo!',
       });
       return;
     }
@@ -280,7 +278,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
               <Shield className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold">Password Programma, Passpartout &amp; Sicurezza</h3>
+              <h3 className="text-base font-bold">Password Programma, Passepartout &amp; Sicurezza</h3>
               <p className="text-xs text-slate-300">
                 Utenza master: <span className="font-mono text-amber-300">{securityConfig.adminEmail || MASTER_ADMIN_EMAIL}</span>
               </p>
@@ -316,10 +314,10 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                   <ShieldCheck className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
                   <div>
                     <h4 className="text-sm font-bold text-slate-900">
-                      Configurazione Password del Programma &amp; Passpartout
+                      Configurazione Password del Programma &amp; Passepartout
                     </h4>
                     <p className="text-slate-600 mt-0.5 leading-relaxed">
-                      Imposta qui il <strong>Passpartout</strong> (necessario per scaricare il programma .ZIP e sbloccare tutte le funzioni) e, se desideri, la <strong>Password di Accesso al Programma</strong>.
+                      Imposta qui il <strong>Passepartout</strong> (necessario per scaricare il programma .ZIP e sbloccare tutte le funzioni) e, se desideri, la <strong>Password di Accesso al Programma</strong>.
                     </p>
                   </div>
                 </div>
@@ -337,7 +335,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
 
                 <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5">
                   <div className="text-xs font-bold text-slate-900 flex items-center justify-between">
-                    <span>1. Passpartout Amministratore (Obbligatorio per download .ZIP)</span>
+                    <span>1. Passepartout Amministratore (Obbligatorio per download .ZIP)</span>
                     <button
                       type="button"
                       onClick={() => setShowFirstSetupPwd((v) => !v)}
@@ -349,7 +347,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Nuovo Passpartout *</label>
+                      <label className="block font-semibold text-slate-700 mb-1">Nuovo Passepartout *</label>
                       <input
                         type={showFirstSetupPwd ? 'text' : 'password'}
                         value={setupPassepartout}
@@ -360,12 +358,12 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Conferma Passpartout *</label>
+                      <label className="block font-semibold text-slate-700 mb-1">Conferma Passepartout *</label>
                       <input
                         type={showFirstSetupPwd ? 'text' : 'password'}
                         value={setupPassepartoutConfirm}
                         onChange={(e) => setSetupPassepartoutConfirm(e.target.value)}
-                        placeholder="Ripeti Passpartout..."
+                        placeholder="Ripeti Passepartout..."
                         required
                         className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                       />
@@ -405,7 +403,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                   type="submit"
                   className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition cursor-pointer"
                 >
-                  Salva Password e Passpartout
+                  Salva Password e Passepartout
                 </button>
               </form>
             ) : (
@@ -414,38 +412,36 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                   <Lock className="w-5 h-5 text-slate-700 shrink-0 mt-0.5" />
                   <div>
                     <h4 className="text-sm font-bold text-slate-900">
-                      Verifica Identità Amministratore
+                      Verifica Passepartout per Modifica Sicurezza
                     </h4>
                     <p className="text-slate-600 mt-0.5">
-                      Inserisci l'email <span className="font-mono font-bold">{MASTER_ADMIN_EMAIL}</span> e il
-                      Passpartout per modificare le password o bloccare/sbloccare il gestionale.
+                      Inserisci il <strong>Passepartout</strong> per verificare la provenienza dell&apos;operazione prima di modificare Password Programma, Passepartout o Blocco Totale.
                     </p>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Email Amministratore</label>
+                    <label className="block font-semibold text-slate-700 mb-1">Operatore / Email (audit)</label>
                     <div className="relative">
                       <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                       <input
                         type="email"
                         value={emailInput}
                         onChange={(e) => setEmailInput(e.target.value)}
-                        required
                         className="w-full pl-8 pr-3 py-2 border border-slate-300 rounded-lg bg-white font-mono"
                       />
                     </div>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Passpartout Admin</label>
+                    <label className="block font-semibold text-slate-700 mb-1">Passepartout *</label>
                     <div className="relative">
                       <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                       <input
                         type={showGatePwd ? 'text' : 'password'}
                         value={gatePassepartout}
                         onChange={(e) => setGatePassepartout(e.target.value)}
-                        placeholder="Inserisci Passpartout..."
+                        placeholder="Inserisci Passepartout..."
                         autoFocus
                         required
                         className="w-full pl-8 pr-9 py-2 border border-slate-300 rounded-lg bg-white"
@@ -465,7 +461,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                   type="submit"
                   className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg transition cursor-pointer"
                 >
-                  Verifica e Accedi alle Impostazioni
+                  Verifica Passepartout e Modifica
                 </button>
               </form>
             )
@@ -592,22 +588,22 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                 </button>
               </form>
 
-              {/* 3. Modifica Passpartout Amministratore */}
+              {/* 3. Modifica Passepartout Amministratore */}
               <form onSubmit={handleUpdatePassepartout} className="p-4 rounded-xl border border-slate-200 space-y-3">
                 <div>
                   <h4 className="text-sm font-bold text-slate-900">
-                    2. Passpartout Amministratore ({MASTER_ADMIN_EMAIL})
+                    2. Passepartout Amministratore ({MASTER_ADMIN_EMAIL})
                   </h4>
                   <p className="text-slate-500 text-[11px]">
                     {securityConfig.passepartoutHash
-                      ? 'Passpartout attivo. Puoi aggiornarlo in qualsiasi momento.'
-                      : 'Nessun Passpartout impostato. Creane uno ora per abilitare lo sblocco da qualsiasi PC.'}
+                      ? 'Passepartout attivo. Puoi aggiornarlo in qualsiasi momento.'
+                      : 'Nessun Passepartout impostato. Creane uno ora per abilitare lo sblocco da qualsiasi PC.'}
                   </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Nuovo Passpartout Admin</label>
+                    <label className="block font-semibold text-slate-700 mb-1">Nuovo Passepartout Admin</label>
                     <input
                       type="password"
                       value={newPassepartout}
@@ -617,12 +613,12 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Conferma Passpartout</label>
+                    <label className="block font-semibold text-slate-700 mb-1">Conferma Passepartout</label>
                     <input
                       type="password"
                       value={confirmNewPassepartout}
                       onChange={(e) => setConfirmNewPassepartout(e.target.value)}
-                      placeholder="Ripeti Passpartout..."
+                      placeholder="Ripeti Passepartout..."
                       className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
                     />
                   </div>
@@ -632,7 +628,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                   type="submit"
                   className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-semibold rounded-lg transition cursor-pointer"
                 >
-                  {securityConfig.passepartoutHash ? 'Modifica Passpartout' : 'Imposta Passpartout'}
+                  {securityConfig.passepartoutHash ? 'Modifica Passepartout' : 'Imposta Passepartout'}
                 </button>
               </form>
 
@@ -657,7 +653,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                     <p className="text-[11px] text-slate-700 mt-0.5 leading-relaxed">
                       Blocca istantaneamente l'intero gestionale e nasconde tutti i dati degli Enti su tutti i
                       dispositivi sincronizzati. Finché il blocco è attivo, nemmeno la password utente ordinaria
-                      può accedere: è necessario il Passpartout di <strong>{MASTER_ADMIN_EMAIL}</strong>.
+                      può accedere: è necessario il Passepartout di <strong>{MASTER_ADMIN_EMAIL}</strong>.
                     </p>
                   </div>
                 </div>
