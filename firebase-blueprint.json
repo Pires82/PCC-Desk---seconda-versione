@@ -181,6 +181,10 @@
           "type": "string",
           "maxLength": 60
         },
+        "attivazioniServizi": {
+          "type": "object",
+          "description": "Date e ore attivazione divise per servizio (allineamento, scadenze, altro)"
+        },
         "fattoStepPrecedente": {
           "type": "string",
           "enum": ["Sì", "No", "-"],
@@ -189,6 +193,10 @@
         "dataOraReport": {
           "type": "string",
           "maxLength": 60
+        },
+        "reportServizi": {
+          "type": "object",
+          "description": "Date e ore invio report divise per servizio (allineamento, scadenze)"
         },
         "dataFattura": {
           "type": "string",

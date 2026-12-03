@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { EmailTemplate, Order, TemplateCategoria, PlaceholderDefinition, PlaceholderGroup } from '../types';
 import {
   DEFAULT_PLACEHOLDERS,
@@ -10,6 +10,7 @@ import {
   resolveSinglePlaceholderPreview,
 } from '../utils/emailRenderer';
 import { triggerFileDownload } from '../utils/storage';
+import { createZipBlob, parseZipArchive } from '../utils/zipBuilder';
 import { SUGGESTED_DEFAULT_TEMPLATES } from '../data/initialData';
 import {
   sanitizeTemplateHtml,
@@ -44,6 +45,7 @@ import {
   Bookmark,
   Search,
   Sparkles,
+  Archive,
 } from 'lucide-react';
 
 interface TemplatesTabProps {
@@ -58,7 +60,12 @@ interface TemplatesTabProps {
 
 const TEMPLATE_CATEGORIES: { id: TemplateCategoria | 'Tutti'; label: string }[] = [
   { id: 'Tutti', label: 'Tutti i Modelli' },
-  { id: 'Avvio', label: 'Avvio' },
+  { id: 'Avvio', label: 'Avvio (Generico)' },
+  { id: 'Avvio allineamento', label: 'Avvio allineamento' },
+  { id: 'Avvio scadenze', label: 'Avvio scadenze' },
+  { id: 'Avvio altro', label: 'Avvio altro' },
+  { id: 'Report allineamento', label: 'Report allineamento' },
+  { id: 'Report scadenze', label: 'Report scadenze' },
   { id: 'Sollecito materiale (avvio)', label: 'Sollecito materiale (avvio)' },
   { id: 'Sollecito materiale (mancante)', label: 'Sollecito materiale (mancante)' },
   { id: 'Sollecito materiale (senza mandati)', label: 'Sollecito materiale (senza mandati)' },
@@ -123,6 +130,7 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
   );
 
   const [savedNotice, setSavedNotice] = useState(false);
+  const [autoSavedAt, setAutoSavedAt] = useState<string | null>(null);
   const [uploadNotice, setUploadNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [confirmDeleteTplId, setConfirmDeleteTplId] = useState<string | null>(null);
   const [lastFocusedField, setLastFocusedField] = useState<'oggetto' | 'corpo'>('corpo');
@@ -132,12 +140,73 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
   const [editorLoadKey, setEditorLoadKey] = useState<number>(0);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const zipInputRef = useRef<HTMLInputElement>(null);
   const subjectInputRef = useRef<HTMLInputElement>(null);
   const bodyEditorRef = useRef<HTMLDivElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
   const customValueTextareaRef = useRef<HTMLTextAreaElement>(null);
 
+  const dirtyRef = useRef<boolean>(false);
+  const latestEditFormRef = useRef<EmailTemplate>(editForm);
+  const onSaveTemplateRef = useRef(onSaveTemplate);
+  useEffect(() => {
+    latestEditFormRef.current = editForm;
+  }, [editForm]);
+  useEffect(() => {
+    onSaveTemplateRef.current = onSaveTemplate;
+  }, [onSaveTemplate]);
+
   const currentTemplateExists = templates.some((t) => t.id === selectedTemplateId);
+
+  const persistTemplateSnapshot = useCallback(
+    (formSnapshot: EmailTemplate, readFromDom: boolean) => {
+      if (!formSnapshot.id || formSnapshot.id === 'TPL-NEW') return;
+      const canReadDom =
+        readFromDom &&
+        bodyEditorRef.current &&
+        selectedTemplateId === formSnapshot.id;
+      const currentHtml = canReadDom && bodyEditorRef.current
+        ? sanitizeTemplateHtml(bodyEditorRef.current.innerHTML)
+        : formSnapshot.corpoHtml;
+      const currentPlain = currentHtml ? htmlToPlainText(currentHtml) : formSnapshot.corpo;
+      const updated: EmailTemplate = {
+        ...formSnapshot,
+        corpo: currentPlain || formSnapshot.corpo,
+        corpoHtml: currentHtml || formSnapshot.corpoHtml,
+        dataModifica: new Date().toISOString().split('T')[0],
+      };
+      dirtyRef.current = false;
+      onSaveTemplateRef.current(updated);
+      const timeLabel = new Date().toLocaleTimeString('it-IT', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      setAutoSavedAt(timeLabel);
+      return updated;
+    },
+    [selectedTemplateId]
+  );
+
+  // Debounced auto-save whenever user edits any field or rich editor content
+  useEffect(() => {
+    if (!currentTemplateExists || !dirtyRef.current) return;
+    const timer = setTimeout(() => {
+      if (dirtyRef.current) {
+        persistTemplateSnapshot(latestEditFormRef.current, true);
+      }
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [editForm, currentTemplateExists, persistTemplateSnapshot]);
+
+  // Flush pending unsaved template changes cleanly when leaving Modelli tab
+  useEffect(() => {
+    return () => {
+      if (dirtyRef.current && latestEditFormRef.current.id !== 'TPL-NEW') {
+        persistTemplateSnapshot(latestEditFormRef.current, false);
+      }
+    };
+  }, [persistTemplateSnapshot]);
 
   useEffect(() => {
     if (templates.length === 0) {
@@ -148,6 +217,7 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
     }
     if (!templates.some((t) => t.id === selectedTemplateId)) {
       const first = templates[0];
+      dirtyRef.current = false;
       setSelectedTemplateId(first.id);
       setEditForm(first);
       setEditorLoadKey((k) => k + 1);
@@ -191,6 +261,7 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
     if (!bodyEditorRef.current) return;
     const cleanHtml = sanitizeTemplateHtml(bodyEditorRef.current.innerHTML);
     const plain = htmlToPlainText(cleanHtml);
+    dirtyRef.current = true;
     setEditForm((prev) => ({
       ...prev,
       corpo: plain,
@@ -290,6 +361,11 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({
   };
 
   const handleSelectTemplate = (tpl: EmailTemplate) => {
+    if (dirtyRef.current && currentTemplateExists && latestEditFormRef.current.id !== tpl.id) {
+      persistTemplateSnapshot(latestEditFormRef.current, true);
+    }
+    dirtyRef.current = false;
+    setAutoSavedAt(null);
     setSelectedTemplateId(tpl.id);
     setEditForm(tpl);
     setEditorLoadKey((k) => k + 1);
@@ -387,10 +463,18 @@ Ufficio Gestione Servizi`;
       corpoHtml: currentHtml || editForm.corpoHtml,
       dataModifica: new Date().toISOString().split('T')[0],
     };
+    dirtyRef.current = false;
     setEditForm(updated);
     setSelectedTemplateId(updated.id);
     onSaveTemplate(updated);
     setSavedNotice(true);
+    setAutoSavedAt(
+      new Date().toLocaleTimeString('it-IT', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    );
     setTimeout(() => setSavedNotice(false), 2500);
   };
 
@@ -481,6 +565,180 @@ Ufficio Gestione Servizi`;
     }
   };
 
+  // Download all configured templates into a single .ZIP archive (manifest + readable .html/.txt files)
+  const handleDownloadAllTemplatesZip = () => {
+    if (templates.length === 0) return;
+    if (dirtyRef.current && currentTemplateExists) {
+      persistTemplateSnapshot(latestEditFormRef.current, true);
+    }
+
+    const usedNames = new Set<string>();
+    const entries: { name: string; content: string }[] = [
+      {
+        name: 'templates_manifest.json',
+        content: JSON.stringify(templates, null, 2),
+      },
+    ];
+
+    for (const tpl of templates) {
+      const baseSlug =
+        tpl.nome
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]+/g, '_')
+          .replace(/^_+|_+$/g, '') || tpl.id;
+      const ext = tpl.corpoHtml?.trim() ? 'html' : 'txt';
+      let fileName = `modelli/${baseSlug}.${ext}`;
+      let counter = 2;
+      while (usedNames.has(fileName.toLowerCase())) {
+        fileName = `modelli/${baseSlug}_${counter}.${ext}`;
+        counter++;
+      }
+      usedNames.add(fileName.toLowerCase());
+
+      const fileContent = tpl.corpoHtml?.trim()
+        ? wrapEmailHtmlDocument(tpl.corpoHtml)
+        : `OGGETTO: ${tpl.oggetto}\r\n---CORPO---\r\n${tpl.corpo}`;
+      entries.push({ name: fileName, content: fileContent });
+    }
+
+    const zipBlob = createZipBlob(entries);
+    const today = new Date().toISOString().split('T')[0];
+    const url = URL.createObjectURL(zipBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `PCCDesk_Modelli_${today}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    setUploadNotice({
+      type: 'ok',
+      text: `Scaricato archivio ZIP con ${templates.length} modelli email.`,
+    });
+    setTimeout(() => setUploadNotice(null), 4000);
+  };
+
+  // Upload and restore templates from a .ZIP archive
+  const handleUploadTemplatesZip = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const entries = await parseZipArchive(buffer);
+      const decoder = new TextDecoder('utf-8');
+      const today = new Date().toISOString().split('T')[0];
+
+      const manifestKey = Array.from(entries.keys()).find((k) =>
+        k.toLowerCase().endsWith('templates_manifest.json')
+      );
+
+      const importedTemplates: EmailTemplate[] = [];
+
+      if (manifestKey) {
+        const manifestBytes = entries.get(manifestKey);
+        const manifestJson = manifestBytes ? decoder.decode(manifestBytes) : '[]';
+        const parsed = JSON.parse(manifestJson);
+        if (!Array.isArray(parsed)) {
+          throw new Error('Manifest dei modelli non valido nello ZIP.');
+        }
+
+        for (let idx = 0; idx < parsed.length; idx++) {
+          const raw = parsed[idx] as Partial<EmailTemplate>;
+          if (!raw || typeof raw.nome !== 'string') continue;
+          const existingMatch =
+            templates.find((t) => raw.id && t.id === raw.id) ||
+            templates.find(
+              (t) =>
+                t.nome.trim().toLowerCase() === raw.nome!.trim().toLowerCase() &&
+                t.categoria === raw.categoria
+            );
+          const cleanHtml = raw.corpoHtml ? sanitizeTemplateHtml(raw.corpoHtml) : undefined;
+          const cleanPlain = raw.corpo || (cleanHtml ? htmlToPlainText(cleanHtml) : '');
+          importedTemplates.push({
+            id: existingMatch?.id || raw.id || `TPL-ZIP-${Date.now().toString().slice(-5)}-${idx + 1}`,
+            nome: raw.nome.trim(),
+            descrizione: typeof raw.descrizione === 'string' ? raw.descrizione : '',
+            categoria: (raw.categoria as TemplateCategoria) || 'Altro',
+            oggetto: typeof raw.oggetto === 'string' ? raw.oggetto : '',
+            corpo: cleanPlain,
+            corpoHtml: cleanHtml || plainTextToHtml(cleanPlain, 'Arial, sans-serif', '10pt'),
+            dataModifica: today,
+          });
+        }
+      } else {
+        // Fallback: import raw .html / .txt files from the ZIP archive
+        let idx = 0;
+        for (const [entryName, bytes] of entries.entries()) {
+          if (!/\.(html?|txt)$/i.test(entryName)) continue;
+          const content = decoder.decode(bytes);
+          const baseName = entryName.split('/').pop() || entryName;
+          const cleanName = baseName.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
+          const isHtml =
+            /\.html?$/i.test(entryName) ||
+            /<(div|p|span|b|strong|u|table|html|body)\b/i.test(content);
+
+          let subject = `Comunicazione {{nome_comune}}`;
+          let plainBody = content;
+          let htmlBody: string | undefined;
+
+          if (isHtml) {
+            htmlBody = sanitizeTemplateHtml(content);
+            plainBody = htmlToPlainText(htmlBody);
+          } else {
+            if (content.includes('---CORPO---')) {
+              const parts = content.split('---CORPO---');
+              subject = parts[0].replace(/OGGETTO:/i, '').trim() || subject;
+              plainBody = (parts[1] || '').trim();
+            } else if (content.startsWith('OGGETTO:')) {
+              const lines = content.split(/\r?\n/);
+              subject = lines[0].replace(/OGGETTO:/i, '').trim() || subject;
+              plainBody = lines.slice(1).join('\n').trim();
+            }
+            htmlBody = plainTextToHtml(plainBody, 'Arial, sans-serif', '10pt');
+          }
+
+          const existingMatch = templates.find(
+            (t) => t.nome.trim().toLowerCase() === cleanName.toLowerCase()
+          );
+          importedTemplates.push({
+            id: existingMatch?.id || `TPL-ZIP-${Date.now().toString().slice(-5)}-${++idx}`,
+            nome: cleanName || `Modello ${idx}`,
+            descrizione: 'Modello importato da archivio ZIP',
+            categoria: existingMatch?.categoria || 'Altro',
+            oggetto: existingMatch?.oggetto || subject,
+            corpo: plainBody,
+            corpoHtml: htmlBody,
+            dataModifica: today,
+          });
+        }
+      }
+
+      if (importedTemplates.length === 0) {
+        throw new Error('Nessun modello valido trovato nel file ZIP.');
+      }
+
+      importedTemplates.forEach((tpl) => onSaveTemplate(tpl));
+      dirtyRef.current = false;
+      setSelectedTemplateId(importedTemplates[0].id);
+      setEditForm(importedTemplates[0]);
+      setEditorLoadKey((k) => k + 1);
+      setUploadNotice({
+        type: 'ok',
+        text: `Caricati ${importedTemplates.length} modelli dallo ZIP "${file.name}"!`,
+      });
+      setTimeout(() => setUploadNotice(null), 5000);
+    } catch (err) {
+      setUploadNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Errore durante la lettura del file ZIP.',
+      });
+      setTimeout(() => setUploadNotice(null), 5000);
+    }
+  };
+
   // Insert placeholder at cursor position in either subject or rich body
   const insertPlaceholder = (tag: string) => {
     if (lastFocusedField === 'oggetto') {
@@ -490,6 +748,7 @@ Ufficio Gestione Servizi`;
       const end = input.selectionEnd || editForm.oggetto.length;
       const current = editForm.oggetto;
       const updated = current.substring(0, start) + tag + current.substring(end);
+      dirtyRef.current = true;
       setEditForm({ ...editForm, oggetto: updated });
       setTimeout(() => {
         input.focus();
@@ -661,7 +920,7 @@ Ufficio Gestione Servizi`;
     setConfirmRestoreDefaults(false);
   };
 
-  const DYNAMIC_DATE_PH_IDS = ['PH-23', 'PH-24', 'PH-25', 'PH-26', 'PH-27', 'PH-28', 'PH-29', 'PH-30', 'PH-56'];
+  const DYNAMIC_DATE_PH_IDS = ['PH-23', 'PH-24', 'PH-25', 'PH-26', 'PH-27', 'PH-28', 'PH-29', 'PH-30', 'PH-56', 'PH-57', 'PH-58'];
   const missingDynamicPlaceholders = DEFAULT_PLACEHOLDERS.filter(
     (defPh) => DYNAMIC_DATE_PH_IDS.includes(defPh.id) && !placeholders.some((p) => p.tag === defPh.tag)
   );
@@ -740,6 +999,34 @@ Ufficio Gestione Servizi`;
             className="hidden"
             onChange={handleUploadTextFile}
           />
+          <input
+            type="file"
+            ref={zipInputRef}
+            accept=".zip"
+            className="hidden"
+            onChange={handleUploadTemplatesZip}
+          />
+          <button
+            type="button"
+            onClick={() => zipInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition cursor-pointer"
+            title="Carica tutti i modelli email da un archivio .ZIP precedentemente scaricato"
+          >
+            <Upload className="w-3.5 h-3.5 text-indigo-600" />
+            <span>Carica Modelli (.ZIP)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadAllTemplatesZip}
+            disabled={templates.length === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            title="Scarica in un unico file .ZIP tutti i modelli impostati"
+          >
+            <Archive className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Scarica Tutti (.ZIP)</span>
+          </button>
+
           <button
             onClick={() => fileInputRef.current?.click()}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition cursor-pointer"
@@ -935,6 +1222,14 @@ Ufficio Gestione Servizi`;
                 </button>
                 <button
                   type="button"
+                  onClick={() => zipInputRef.current?.click()}
+                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition cursor-pointer"
+                >
+                  <Upload className="w-4 h-4 text-indigo-600" />
+                  <span>Carica Modelli (.ZIP)</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition cursor-pointer"
                 >
@@ -994,6 +1289,11 @@ Ufficio Gestione Servizi`;
                   </button>
                 )}
 
+                {autoSavedAt && !savedNotice && (
+                  <span className="text-[11px] text-emerald-700 font-medium flex items-center gap-1 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-md">
+                    <Check className="w-3 h-3" /> Salvato auto ({autoSavedAt})
+                  </span>
+                )}
                 {savedNotice && (
                   <span className="text-xs text-emerald-600 font-medium flex items-center gap-1">
                     <Check className="w-3.5 h-3.5" /> Salvato!
@@ -1018,26 +1318,35 @@ Ufficio Gestione Servizi`;
                 <input
                   type="text"
                   value={editForm.nome}
-                  onChange={(e) => setEditForm({ ...editForm, nome: e.target.value })}
+                  onChange={(e) => {
+                    dirtyRef.current = true;
+                    setEditForm({ ...editForm, nome: e.target.value });
+                  }}
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Categoria (7 Categorie Richieste)
+                  Categoria Modello
                 </label>
                 <select
                   value={editForm.categoria}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    dirtyRef.current = true;
                     setEditForm({
                       ...editForm,
                       categoria: e.target.value as TemplateCategoria,
-                    })
-                  }
+                    });
+                  }}
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white font-medium"
                 >
-                  <option value="Avvio">Avvio</option>
+                  <option value="Avvio">Avvio (Generico)</option>
+                  <option value="Avvio allineamento">Avvio allineamento</option>
+                  <option value="Avvio scadenze">Avvio scadenze</option>
+                  <option value="Avvio altro">Avvio altro</option>
+                  <option value="Report allineamento">Report allineamento</option>
+                  <option value="Report scadenze">Report scadenze</option>
                   <option value="Sollecito materiale (avvio)">Sollecito materiale (avvio)</option>
                   <option value="Sollecito materiale (mancante)">Sollecito materiale (mancante)</option>
                   <option value="Sollecito materiale (senza mandati)">Sollecito materiale (senza mandati)</option>
@@ -1055,7 +1364,10 @@ Ufficio Gestione Servizi`;
               <input
                 type="text"
                 value={editForm.descrizione}
-                onChange={(e) => setEditForm({ ...editForm, descrizione: e.target.value })}
+                onChange={(e) => {
+                  dirtyRef.current = true;
+                  setEditForm({ ...editForm, descrizione: e.target.value });
+                }}
                 placeholder="es. Usato per sollecitare i dati alla chiusura della situazione trimestrale..."
                 className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
               />
@@ -1078,7 +1390,10 @@ Ufficio Gestione Servizi`;
                 type="text"
                 value={editForm.oggetto}
                 onFocus={() => setLastFocusedField('oggetto')}
-                onChange={(e) => setEditForm({ ...editForm, oggetto: e.target.value })}
+                onChange={(e) => {
+                  dirtyRef.current = true;
+                  setEditForm({ ...editForm, oggetto: e.target.value });
+                }}
                 className="w-full px-3 py-2 text-xs font-medium border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
               />
             </div>
@@ -1484,6 +1799,8 @@ Ufficio Gestione Servizi`;
                             '{{anni_scadenze}}',
                             '{{anno_corrente}}',
                             '{{anno_competenza}}',
+                            '{{step_lavorazione}}',
+                            '{{scadenza_trimestre}}',
                             '{{gestionale}}',
                             '{{data_non_pagate}}',
                             '{{periodo_003}}',
@@ -1610,10 +1927,13 @@ Ufficio Gestione Servizi`;
                       '{{data_003_a}}',
                       '{{periodo_003}}',
                       '{{nota_arretrati_pre_2019}}',
+                      '{{step_lavorazione}}',
+                      '{{scadenza_trimestre}}',
                     ].includes(ph.tag);
                     const isDynamicBlockTag = [
                       '{{richiesta_materiale_avvio}}',
                       '{{richiesta_materiale_mancante}}',
+                      '{{materiale_mancante_elenco}}',
                     ].includes(ph.tag);
                     const isCustomComposite = ph.sourceField === 'custom';
                     return (

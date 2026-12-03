@@ -15,7 +15,13 @@ import {
   Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { MASTER_ADMIN_EMAIL, sha256Hex } from '../utils/security';
+import {
+  MASTER_ADMIN_EMAIL,
+  DETACHED_WORK_EMAIL_MARKER,
+  cleanSharedWorkEmailValue,
+  getPairedWorkEmail,
+  sha256Hex,
+} from '../utils/security';
 import {
   Order,
   EmailTemplate,
@@ -157,6 +163,15 @@ export function buildOrderPayload(
 
   const cleanAuth = normalizeAuthorizedEmails(authorizedEmails);
 
+  const hasAttivazioniServizi = Boolean(
+    order.attivazioniServizi?.allineamento ||
+      order.attivazioniServizi?.scadenze ||
+      order.attivazioniServizi?.altro
+  );
+  const hasReportServizi = Boolean(
+    order.reportServizi?.allineamento || order.reportServizi?.scadenze
+  );
+
   const base: Record<string, unknown> = {
     ...(cleanAuth.length > 0 ? { authorizedEmails: cleanAuth } : {}),
     nomeComune: clampStr(order.nomeComune || 'Ente', 200, 'Ente'),
@@ -185,8 +200,25 @@ export function buildOrderPayload(
     },
     dataOraInizioLavorazione: clampStr(order.dataOraInizioLavorazione || '', 60),
     dataOraAttivazione: clampStr(order.dataOraAttivazione || '', 60),
+    ...(hasAttivazioniServizi
+      ? {
+          attivazioniServizi: {
+            allineamento: clampStr(order.attivazioniServizi?.allineamento || '', 60),
+            scadenze: clampStr(order.attivazioniServizi?.scadenze || '', 60),
+            altro: clampStr(order.attivazioniServizi?.altro || '', 60),
+          },
+        }
+      : {}),
     fattoStepPrecedente: clampStr(order.fattoStepPrecedente || 'No', 20),
     dataOraReport: clampStr(order.dataOraReport || '', 60),
+    ...(hasReportServizi
+      ? {
+          reportServizi: {
+            allineamento: clampStr(order.reportServizi?.allineamento || '', 60),
+            scadenze: clampStr(order.reportServizi?.scadenze || '', 60),
+          },
+        }
+      : {}),
     dataFattura: clampStr(order.dataFattura || '', 60),
     haArretrati: Boolean(order.haArretrati),
     arretratiFatturati: Boolean(order.arretratiFatturati),
@@ -326,36 +358,57 @@ export function buildLogPayload(
 export async function ensureUserWorkspace(
   user: User,
   preferredSharedWorkEmail = ''
-): Promise<{ sharedWorkEmail: string; authorizedEmails: string[] }> {
+): Promise<{ sharedWorkEmail: string; authorizedEmails: string[]; isExplicitlyDetached: boolean }> {
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
   const ownerEmail = clampStr((user.email || '').trim().toLowerCase(), 200);
   try {
     const snap = await getDoc(userRef);
     if (!snap.exists()) {
-      const cleanWork = preferredSharedWorkEmail.trim().toLowerCase();
-      const effectiveWork = cleanWork && cleanWork !== ownerEmail && cleanWork.includes('@') ? cleanWork : '';
+      const isDetachedReq = preferredSharedWorkEmail.trim() === DETACHED_WORK_EMAIL_MARKER;
+      const cleanWork = isDetachedReq ? '' : cleanSharedWorkEmailValue(preferredSharedWorkEmail);
+      const effectiveWork =
+        cleanWork && cleanWork !== ownerEmail && cleanWork.includes('@') ? cleanWork : '';
       const authorizedEmails = normalizeAuthorizedEmails([ownerEmail, effectiveWork]);
       await setDoc(userRef, {
         uid: user.uid,
         email: ownerEmail,
         displayName: clampStr(user.displayName || '', 150),
-        sharedWorkEmail: effectiveWork,
+        sharedWorkEmail: isDetachedReq ? DETACHED_WORK_EMAIL_MARKER : effectiveWork,
         authorizedEmails,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      return { sharedWorkEmail: effectiveWork, authorizedEmails };
+      return {
+        sharedWorkEmail: effectiveWork,
+        authorizedEmails,
+        isExplicitlyDetached: isDetachedReq,
+      };
     } else {
       const data = snap.data() as Record<string, unknown>;
-      const cloudWork = clampStr(data.sharedWorkEmail || '', 200).trim().toLowerCase();
-      const candidateWork =
-        cloudWork ||
-        (preferredSharedWorkEmail.trim().toLowerCase() !== ownerEmail
-          ? preferredSharedWorkEmail.trim().toLowerCase()
-          : '');
+      const rawCloudWork = clampStr(data.sharedWorkEmail || '', 200).trim();
+      const isExplicitlyDetached =
+        rawCloudWork === DETACHED_WORK_EMAIL_MARKER ||
+        preferredSharedWorkEmail.trim() === DETACHED_WORK_EMAIL_MARKER;
+      if (isExplicitlyDetached) {
+        const authorizedEmails = normalizeAuthorizedEmails([ownerEmail]);
+        await updateDoc(userRef, {
+          email: ownerEmail,
+          displayName: clampStr(user.displayName || '', 150),
+          sharedWorkEmail: DETACHED_WORK_EMAIL_MARKER,
+          authorizedEmails,
+          updatedAt: serverTimestamp(),
+        });
+        return { sharedWorkEmail: '', authorizedEmails, isExplicitlyDetached: true };
+      }
+
+      const cloudWork = cleanSharedWorkEmailValue(rawCloudWork);
+      const prefClean = cleanSharedWorkEmailValue(preferredSharedWorkEmail);
+      const candidateWork = cloudWork || (prefClean !== ownerEmail ? prefClean : '');
       const effectiveWork =
-        candidateWork && candidateWork !== ownerEmail && candidateWork.includes('@') ? candidateWork : '';
+        candidateWork && candidateWork !== ownerEmail && candidateWork.includes('@')
+          ? candidateWork
+          : '';
       const authorizedEmails = normalizeAuthorizedEmails([
         ownerEmail,
         effectiveWork,
@@ -368,7 +421,7 @@ export async function ensureUserWorkspace(
         authorizedEmails,
         updatedAt: serverTimestamp(),
       });
-      return { sharedWorkEmail: effectiveWork, authorizedEmails };
+      return { sharedWorkEmail: effectiveWork, authorizedEmails, isExplicitlyDetached: false };
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, userPath);
@@ -378,11 +431,13 @@ export async function ensureUserWorkspace(
 export async function resolveWorkspaceContext(
   user: User,
   preferredLocalWorkEmail = ''
-): Promise<WorkspaceContext> {
+): Promise<WorkspaceContext & { isExplicitlyDetached?: boolean }> {
   const myEmail = (user.email || '').trim().toLowerCase();
+  const isMasterOwner = myEmail === MASTER_ADMIN_EMAIL.toLowerCase();
 
-  // Check if this Google account is authorized as a collaborator on another user's shared workspace
-  if (myEmail && myEmail !== MASTER_ADMIN_EMAIL.toLowerCase()) {
+  // Primary owner (birredda@gmail.com) NEVER resolves as a collaborator on another user's workspace;
+  // only secondary/work accounts check workspaceAccess to join birredda@gmail.com's master workspace.
+  if (myEmail && !isMasterOwner) {
     try {
       const accessId = await emailToAccessDocId(myEmail);
       const accessSnap = await getDoc(doc(db, 'workspaceAccess', accessId));
@@ -416,13 +471,18 @@ export async function resolveWorkspaceContext(
     }
   }
 
-  const ws = await ensureUserWorkspace(user, preferredLocalWorkEmail);
+  const isDetachedLocal = preferredLocalWorkEmail.trim() === DETACHED_WORK_EMAIL_MARKER;
+  const effectivePreferred = isDetachedLocal
+    ? DETACHED_WORK_EMAIL_MARKER
+    : cleanSharedWorkEmailValue(preferredLocalWorkEmail) || getPairedWorkEmail(myEmail);
+  const ws = await ensureUserWorkspace(user, effectivePreferred);
   return {
     workspaceUid: user.uid,
     isCollaborator: false,
     ownerEmail: myEmail,
     sharedWorkEmail: ws.sharedWorkEmail,
     authorizedEmails: ws.authorizedEmails,
+    isExplicitlyDetached: ws.isExplicitlyDetached,
   };
 }
 
@@ -430,27 +490,36 @@ export async function syncSharedWorkEmailInCloud(
   ownerUser: User,
   nextWorkEmail: string,
   previousWorkEmail = ''
-): Promise<{ sharedWorkEmail: string; authorizedEmails: string[] }> {
+): Promise<{ sharedWorkEmail: string; authorizedEmails: string[]; isExplicitlyDetached: boolean }> {
   const uid = ownerUser.uid;
   const ownerEmail = (ownerUser.email || '').trim().toLowerCase();
-  const cleanNext = nextWorkEmail.trim().toLowerCase();
+  const rawNext = nextWorkEmail.trim();
+  const isDetaching = rawNext === '' || rawNext === DETACHED_WORK_EMAIL_MARKER;
+  const cleanNext = isDetaching ? '' : cleanSharedWorkEmailValue(rawNext);
   const effectiveNext =
     cleanNext && cleanNext !== ownerEmail && cleanNext.includes('@') ? cleanNext : '';
+  const dbStoredWorkEmail = isDetaching ? DETACHED_WORK_EMAIL_MARKER : effectiveNext;
   const authorizedEmails = normalizeAuthorizedEmails([ownerEmail, effectiveNext]);
 
   const userRef = doc(db, 'users', uid);
   const userSnap = await getDoc(userRef);
   const prevCloudWork = userSnap.exists()
-    ? clampStr((userSnap.data() as Record<string, unknown>).sharedWorkEmail || '', 200)
-        .trim()
-        .toLowerCase()
+    ? cleanSharedWorkEmailValue(
+        clampStr((userSnap.data() as Record<string, unknown>).sharedWorkEmail || '', 200)
+      )
     : '';
-  const effectivePrev = (previousWorkEmail || prevCloudWork).trim().toLowerCase();
+  const effectivePrev = (
+    cleanSharedWorkEmailValue(previousWorkEmail) ||
+    prevCloudWork ||
+    getPairedWorkEmail(ownerEmail)
+  )
+    .trim()
+    .toLowerCase();
 
   try {
     if (userSnap.exists()) {
       await updateDoc(userRef, {
-        sharedWorkEmail: effectiveNext,
+        sharedWorkEmail: dbStoredWorkEmail,
         authorizedEmails,
         updatedAt: serverTimestamp(),
       });
@@ -459,20 +528,20 @@ export async function syncSharedWorkEmailInCloud(
         uid,
         email: ownerEmail,
         displayName: clampStr(ownerUser.displayName || '', 150),
-        sharedWorkEmail: effectiveNext,
+        sharedWorkEmail: dbStoredWorkEmail,
         authorizedEmails,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
 
-    // Remove previous collaborator mapping if changed/cleared
+    // Remove previous collaborator mapping FIRST if changed/detached
     if (effectivePrev && effectivePrev !== effectiveNext) {
       const oldAccessId = await emailToAccessDocId(effectivePrev);
       await deleteDoc(doc(db, 'workspaceAccess', oldAccessId)).catch(() => {});
     }
 
-    // Create/update deterministic collaborator mapping
+    // Create/update deterministic collaborator mapping when sharing is active
     if (effectiveNext) {
       const newAccessId = await emailToAccessDocId(effectiveNext);
       const accessRef = doc(db, 'workspaceAccess', newAccessId);
@@ -495,7 +564,7 @@ export async function syncSharedWorkEmailInCloud(
       }
     }
 
-    // Propagate authorizedEmails across all existing subcollection docs so list queries work for the collaborator
+    // Propagate authorizedEmails across all existing subcollection docs (resilient per collection)
     const subcollections = [
       'orders',
       'templates',
@@ -507,28 +576,36 @@ export async function syncSharedWorkEmailInCloud(
     ] as const;
 
     for (const colName of subcollections) {
-      const snap = await getDocs(
-        query(collection(db, 'users', uid, colName), where('ownerId', '==', uid))
-      );
-      if (snap.empty) continue;
-      const docs = snap.docs;
-      for (let i = 0; i < docs.length; i += 400) {
-        const chunk = docs.slice(i, i + 400);
-        const batch = writeBatch(db);
-        for (const d of chunk) {
-          batch.update(d.ref, {
-            authorizedEmails,
-            updatedAt: serverTimestamp(),
-          });
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'users', uid, colName), where('ownerId', '==', uid))
+        );
+        if (snap.empty) continue;
+        const docs = snap.docs;
+        for (let i = 0; i < docs.length; i += 400) {
+          const chunk = docs.slice(i, i + 400);
+          const batch = writeBatch(db);
+          for (const d of chunk) {
+            batch.update(d.ref, {
+              authorizedEmails,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
         }
-        await batch.commit();
+      } catch (colErr) {
+        console.warn(`Sync authorizedEmails warning on ${colName}:`, colErr);
       }
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
   }
 
-  return { sharedWorkEmail: effectiveNext, authorizedEmails };
+  return {
+    sharedWorkEmail: effectiveNext,
+    authorizedEmails,
+    isExplicitlyDetached: isDetaching,
+  };
 }
 
 export async function migrateLocalDataToCloudIfNeeded(
@@ -541,94 +618,280 @@ export async function migrateLocalDataToCloudIfNeeded(
   authorizedEmails?: string[]
 ): Promise<{ migratedCount: number }> {
   let migratedCount = 0;
+  const CHUNK_SIZE = 400;
 
-  const ordersPath = `users/${workspaceUid}/orders`;
   try {
     const existingOrders = await getDocs(
       query(collection(db, 'users', workspaceUid, 'orders'), where('ownerId', '==', workspaceUid))
     );
     if (existingOrders.empty && localOrders.length > 0) {
-      const batch = writeBatch(db);
-      for (const o of localOrders) {
-        const { safeId, payload } = buildOrderPayload(o, workspaceUid, true, authorizedEmails);
-        batch.set(doc(db, 'users', workspaceUid, 'orders', safeId), payload);
-        migratedCount++;
+      for (let i = 0; i < localOrders.length; i += CHUNK_SIZE) {
+        const chunk = localOrders.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const o of chunk) {
+          const { safeId, payload } = buildOrderPayload(o, workspaceUid, true, authorizedEmails);
+          batch.set(doc(db, 'users', workspaceUid, 'orders', safeId), payload);
+          migratedCount++;
+        }
+        await batch.commit();
       }
-      await batch.commit();
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, ordersPath);
+    console.warn('Migration orders warning:', err);
   }
 
-  const templatesPath = `users/${workspaceUid}/templates`;
   try {
     const existingTemplates = await getDocs(
       query(collection(db, 'users', workspaceUid, 'templates'), where('ownerId', '==', workspaceUid))
     );
     if (existingTemplates.empty && localTemplates.length > 0) {
-      const batch = writeBatch(db);
-      for (const t of localTemplates) {
-        const { safeId, payload } = buildTemplatePayload(t, workspaceUid, true, authorizedEmails);
-        batch.set(doc(db, 'users', workspaceUid, 'templates', safeId), payload);
+      for (let i = 0; i < localTemplates.length; i += CHUNK_SIZE) {
+        const chunk = localTemplates.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const t of chunk) {
+          const { safeId, payload } = buildTemplatePayload(t, workspaceUid, true, authorizedEmails);
+          batch.set(doc(db, 'users', workspaceUid, 'templates', safeId), payload);
+        }
+        await batch.commit();
       }
-      await batch.commit();
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, templatesPath);
+    console.warn('Migration templates warning:', err);
   }
 
-  const rulesPath = `users/${workspaceUid}/rules`;
   try {
     const existingRules = await getDocs(
       query(collection(db, 'users', workspaceUid, 'rules'), where('ownerId', '==', workspaceUid))
     );
     if (existingRules.empty && localRules.length > 0) {
-      const batch = writeBatch(db);
-      for (const r of localRules) {
-        const { safeId, payload } = buildRulePayload(r, workspaceUid, true, authorizedEmails);
-        batch.set(doc(db, 'users', workspaceUid, 'rules', safeId), payload);
+      for (let i = 0; i < localRules.length; i += CHUNK_SIZE) {
+        const chunk = localRules.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const r of chunk) {
+          const { safeId, payload } = buildRulePayload(r, workspaceUid, true, authorizedEmails);
+          batch.set(doc(db, 'users', workspaceUid, 'rules', safeId), payload);
+        }
+        await batch.commit();
       }
-      await batch.commit();
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, rulesPath);
+    console.warn('Migration rules warning:', err);
   }
 
-  const logsPath = `users/${workspaceUid}/logs`;
   try {
     const existingLogs = await getDocs(
       query(collection(db, 'users', workspaceUid, 'logs'), where('ownerId', '==', workspaceUid))
     );
     if (existingLogs.empty && localLogs.length > 0) {
+      const slicedLogs = localLogs.slice(0, 100);
       const batch = writeBatch(db);
-      for (const l of localLogs.slice(0, 100)) {
+      for (const l of slicedLogs) {
         const { safeId, payload } = buildLogPayload(l, workspaceUid, authorizedEmails);
         batch.set(doc(db, 'users', workspaceUid, 'logs', safeId), payload);
       }
       await batch.commit();
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, logsPath);
+    console.warn('Migration logs warning:', err);
   }
 
-  const phPath = `users/${workspaceUid}/placeholders`;
   try {
     const existingPh = await getDocs(
       query(collection(db, 'users', workspaceUid, 'placeholders'), where('ownerId', '==', workspaceUid))
     );
     if (existingPh.empty && localPlaceholders.length > 0) {
-      const batch = writeBatch(db);
-      for (const p of localPlaceholders) {
-        const { safeId, payload } = buildPlaceholderPayload(p, workspaceUid, true, authorizedEmails);
-        batch.set(doc(db, 'users', workspaceUid, 'placeholders', safeId), payload);
+      for (let i = 0; i < localPlaceholders.length; i += CHUNK_SIZE) {
+        const chunk = localPlaceholders.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const p of chunk) {
+          const { safeId, payload } = buildPlaceholderPayload(p, workspaceUid, true, authorizedEmails);
+          batch.set(doc(db, 'users', workspaceUid, 'placeholders', safeId), payload);
+        }
+        await batch.commit();
       }
-      await batch.commit();
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, phPath);
+    console.warn('Migration placeholders warning:', err);
   }
 
   return { migratedCount };
+}
+
+export async function mergePersonalCloudDataIntoSharedWorkspace(
+  user: User,
+  wsCtx: WorkspaceContext
+): Promise<number> {
+  if (!wsCtx.isCollaborator || !wsCtx.workspaceUid || wsCtx.workspaceUid === user.uid) {
+    return 0;
+  }
+  const myEmail = (user.email || '').trim().toLowerCase();
+  if (!myEmail) return 0;
+
+  const sourceUid = user.uid;
+  const targetUid = wsCtx.workspaceUid;
+  const authEmails = wsCtx.authorizedEmails;
+  const CHUNK_SIZE = 400;
+  let mergedCount = 0;
+
+  const collectionsToMerge = [
+    'orders',
+    'templates',
+    'rules',
+    'placeholders',
+    'driveTargets',
+    'logs',
+  ] as const;
+
+  for (const colName of collectionsToMerge) {
+    try {
+      const sourceSnap = await getDocs(
+        query(collection(db, 'users', sourceUid, colName), where('ownerId', '==', sourceUid))
+      );
+      if (sourceSnap.empty) continue;
+
+      const targetSnap = await getDocs(
+        buildScopedCollectionQuery(targetUid, colName, myEmail, true)
+      );
+      const existingTargetIds = new Set(targetSnap.docs.map((d) => sanitizeDocId(d.id)));
+
+      const docsToCopy = sourceSnap.docs.filter(
+        (d) => !existingTargetIds.has(sanitizeDocId(d.id))
+      );
+
+      for (let i = 0; i < docsToCopy.length; i += CHUNK_SIZE) {
+        const chunk = docsToCopy.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const d of chunk) {
+          const raw = { ...(d.data() as Record<string, unknown>), id: d.id };
+          let safeId = sanitizeDocId(d.id);
+          let payload: Record<string, unknown>;
+
+          if (colName === 'orders') {
+            ({ safeId, payload } = buildOrderPayload(raw as unknown as Order, targetUid, true, authEmails));
+          } else if (colName === 'templates') {
+            ({ safeId, payload } = buildTemplatePayload(raw as unknown as EmailTemplate, targetUid, true, authEmails));
+          } else if (colName === 'rules') {
+            ({ safeId, payload } = buildRulePayload(raw as unknown as AutomationRule, targetUid, true, authEmails));
+          } else if (colName === 'placeholders') {
+            ({ safeId, payload } = buildPlaceholderPayload(raw as unknown as PlaceholderDefinition, targetUid, true, authEmails));
+          } else if (colName === 'driveTargets') {
+            ({ safeId, payload } = buildDriveTargetPayload(raw as unknown as DriveSyncTarget, targetUid, true, authEmails));
+          } else {
+            ({ safeId, payload } = buildLogPayload(raw as unknown as EmailLog, targetUid, authEmails));
+          }
+
+          batch.set(doc(db, 'users', targetUid, colName, safeId), payload);
+          mergedCount++;
+        }
+        await batch.commit();
+      }
+
+      // Clean up migrated source copies so subsequent deletions in shared workspace don't resurrect
+      const allSourceDocs = sourceSnap.docs;
+      for (let i = 0; i < allSourceDocs.length; i += CHUNK_SIZE) {
+        const chunk = allSourceDocs.slice(i, i + CHUNK_SIZE);
+        const delBatch = writeBatch(db);
+        for (const d of chunk) {
+          delBatch.delete(d.ref);
+        }
+        await delBatch.commit();
+      }
+    } catch (err) {
+      console.warn(`Merge collection ${colName} warning:`, err);
+    }
+  }
+
+  return mergedCount;
+}
+
+/**
+ * Ensures birredda@gmail.com (MASTER_ADMIN_EMAIL) adopts any data previously created under
+ * a secondary/work account workspace into birredda@gmail.com's own primary workspace (ownerId = masterUser.uid).
+ */
+export async function adoptLegacyCollaboratorWorkspaceIfNeeded(
+  masterUser: User,
+  wsCtx: WorkspaceContext
+): Promise<number> {
+  const myEmail = (masterUser.email || '').trim().toLowerCase();
+  if (!myEmail || myEmail !== MASTER_ADMIN_EMAIL.toLowerCase() || wsCtx.isCollaborator) {
+    return 0;
+  }
+
+  try {
+    const accessId = await emailToAccessDocId(myEmail);
+    const accessSnap = await getDoc(doc(db, 'workspaceAccess', accessId));
+    if (!accessSnap.exists()) return 0;
+
+    const accessData = accessSnap.data() as Record<string, unknown>;
+    const legacyWorkspaceId = clampStr(accessData.workspaceId || '', 128);
+    if (!legacyWorkspaceId || legacyWorkspaceId === masterUser.uid) return 0;
+
+    const targetUid = masterUser.uid;
+    const authEmails = wsCtx.authorizedEmails;
+    const CHUNK_SIZE = 400;
+    let adoptedCount = 0;
+
+    const collectionsToAdopt = [
+      'orders',
+      'templates',
+      'rules',
+      'placeholders',
+      'driveTargets',
+      'logs',
+    ] as const;
+
+    for (const colName of collectionsToAdopt) {
+      try {
+        const sourceSnap = await getDocs(
+          buildScopedCollectionQuery(legacyWorkspaceId, colName, myEmail, true)
+        );
+        if (sourceSnap.empty) continue;
+
+        const targetSnap = await getDocs(
+          query(collection(db, 'users', targetUid, colName), where('ownerId', '==', targetUid))
+        );
+        const existingTargetIds = new Set(targetSnap.docs.map((d) => sanitizeDocId(d.id)));
+        const docsToCopy = sourceSnap.docs.filter(
+          (d) => !existingTargetIds.has(sanitizeDocId(d.id))
+        );
+
+        for (let i = 0; i < docsToCopy.length; i += CHUNK_SIZE) {
+          const chunk = docsToCopy.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          for (const d of chunk) {
+            const raw = { ...(d.data() as Record<string, unknown>), id: d.id };
+            let safeId = sanitizeDocId(d.id);
+            let payload: Record<string, unknown>;
+
+            if (colName === 'orders') {
+              ({ safeId, payload } = buildOrderPayload(raw as unknown as Order, targetUid, true, authEmails));
+            } else if (colName === 'templates') {
+              ({ safeId, payload } = buildTemplatePayload(raw as unknown as EmailTemplate, targetUid, true, authEmails));
+            } else if (colName === 'rules') {
+              ({ safeId, payload } = buildRulePayload(raw as unknown as AutomationRule, targetUid, true, authEmails));
+            } else if (colName === 'placeholders') {
+              ({ safeId, payload } = buildPlaceholderPayload(raw as unknown as PlaceholderDefinition, targetUid, true, authEmails));
+            } else if (colName === 'driveTargets') {
+              ({ safeId, payload } = buildDriveTargetPayload(raw as unknown as DriveSyncTarget, targetUid, true, authEmails));
+            } else {
+              ({ safeId, payload } = buildLogPayload(raw as unknown as EmailLog, targetUid, authEmails));
+            }
+
+            batch.set(doc(db, 'users', targetUid, colName, safeId), payload);
+            adoptedCount++;
+          }
+          await batch.commit();
+        }
+      } catch (err) {
+        console.warn(`Adopt legacy ${colName} warning:`, err);
+      }
+    }
+
+    return adoptedCount;
+  } catch (err) {
+    console.warn('Adopt legacy collaborator workspace warning:', err);
+    return 0;
+  }
 }
 
 export function subscribeUserOrders(
@@ -650,7 +913,9 @@ export function subscribeUserOrders(
           id: d.id,
           dataOraInizioLavorazione: (data.dataOraInizioLavorazione as string) || undefined,
           dataOraAttivazione: (data.dataOraAttivazione as string) || undefined,
+          attivazioniServizi: (data.attivazioniServizi as Order['attivazioniServizi']) || undefined,
           dataOraReport: (data.dataOraReport as string) || undefined,
+          reportServizi: (data.reportServizi as Order['reportServizi']) || undefined,
           dataFattura: (data.dataFattura as string) || undefined,
           gestionale: (data.gestionale as string) || undefined,
           note: (data.note as string) || undefined,
@@ -690,7 +955,11 @@ export function subscribeUserTemplates(
       onData(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        console.warn('Templates listener warning:', e);
+      }
     }
   );
 }
@@ -710,7 +979,11 @@ export function subscribeUserRules(
       onData(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        console.warn('Rules listener warning:', e);
+      }
     }
   );
 }
@@ -732,7 +1005,11 @@ export function subscribeUserLogs(
       onData(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        console.warn('Logs listener warning:', e);
+      }
     }
   );
 }
@@ -1115,7 +1392,11 @@ export function subscribeUserPlaceholders(
       onData(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        console.warn('Placeholders listener warning:', e);
+      }
     }
   );
 }
@@ -1198,7 +1479,11 @@ export function subscribeUserDriveTargets(
       onData(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        console.warn('DriveTargets listener warning:', e);
+      }
     }
   );
 }
@@ -1268,7 +1553,11 @@ export function subscribeUserSecurityConfig(
       });
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (e) {
+        console.warn('SecurityConfig listener warning:', e);
+      }
     }
   );
 }
@@ -1329,7 +1618,11 @@ export function subscribeGlobalLock(
       });
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (e) {
+        console.warn('GlobalLock listener warning:', e);
+      }
     }
   );
 }

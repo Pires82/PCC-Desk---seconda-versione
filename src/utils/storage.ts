@@ -298,13 +298,15 @@ export const loadPlaceholders = (): PlaceholderDefinition[] => {
       }
       return p;
     });
-    const annoCorrenteDef = DEFAULT_PLACEHOLDERS.find((d) => d.tag === '{{anno_corrente}}');
-    if (
-      annoCorrenteDef &&
-      !mapped.some((p: PlaceholderDefinition) => p.tag?.toLowerCase() === '{{anno_corrente}}')
-    ) {
-      mapped.push(annoCorrenteDef);
-      updated = true;
+    for (const requiredTag of ['{{anno_corrente}}', '{{step_lavorazione}}', '{{scadenza_trimestre}}']) {
+      const def = DEFAULT_PLACEHOLDERS.find((d) => d.tag === requiredTag);
+      if (
+        def &&
+        !mapped.some((p: PlaceholderDefinition) => p.tag?.toLowerCase() === requiredTag)
+      ) {
+        mapped.push(def);
+        updated = true;
+      }
     }
     if (updated) {
       localStorage.setItem(STORAGE_KEYS.PLACEHOLDERS, JSON.stringify(mapped));

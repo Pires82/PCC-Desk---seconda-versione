@@ -789,7 +789,7 @@ def extract_email_address(raw):
     s = str(raw or "").strip()
     if not s:
         return ""
-    m = re.search(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", s)
+    m = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+.[A-Za-z]{2,}", s)
     return m.group(0).strip() if m else s
 
 

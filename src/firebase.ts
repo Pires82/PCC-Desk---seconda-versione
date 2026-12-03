@@ -9,6 +9,7 @@ import {
 } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import defaultFirebaseConfig from '../firebase-applet-config.json';
+import { getPreferredCloudAppUrl } from './utils/security';
 
 export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 export const CUSTOM_FIREBASE_STORAGE_KEY = 'omniadesk_custom_firebase_config_v1';
@@ -91,118 +92,9 @@ export function clearAllDriveAccessTokensFromMemory(): void {
   driveTokensInMemory.clear();
 }
 
-interface GisTokenResponse {
-  access_token?: string;
-  error?: string;
-  error_description?: string;
-  scope?: string;
-}
-
-interface GisTokenClient {
-  requestAccessToken: (overrideConfig?: { prompt?: string; hint?: string }) => void;
-}
-
-interface GoogleAccountsOAuth2 {
-  initTokenClient: (config: {
-    client_id: string;
-    scope: string;
-    prompt?: string;
-    callback: (resp: GisTokenResponse) => void;
-    error_callback?: (err: { type?: string; message?: string }) => void;
-  }) => GisTokenClient;
-}
-
-function getGoogleOAuth2(): GoogleAccountsOAuth2 | null {
-  const win = window as unknown as {
-    google?: { accounts?: { oauth2?: GoogleAccountsOAuth2 } };
-  };
-  return win.google?.accounts?.oauth2 || null;
-}
-
-async function ensureGisLoaded(timeoutMs = 3500): Promise<GoogleAccountsOAuth2 | null> {
-  if (typeof window === 'undefined') return null;
-  const existing = getGoogleOAuth2();
-  if (existing) return existing;
-
-  return new Promise((resolve) => {
-    const start = Date.now();
-    const timer = setInterval(() => {
-      const api = getGoogleOAuth2();
-      if (api) {
-        clearInterval(timer);
-        resolve(api);
-      } else if (Date.now() - start >= timeoutMs) {
-        clearInterval(timer);
-        resolve(null);
-      }
-    }, 100);
-  });
-}
-
-async function connectDriveViaGis(
-  clientId: string,
-  loginHint?: string
-): Promise<{ email: string; displayName?: string; accessToken: string }> {
-  const oauth2 = await ensureGisLoaded();
-  if (!oauth2) {
-    throw new Error('GIS_UNAVAILABLE');
-  }
-
-  const tokenResp = await new Promise<GisTokenResponse>((resolve, reject) => {
-    let settled = false;
-    const client = oauth2.initTokenClient({
-      client_id: clientId,
-      scope: `${DRIVE_FILE_SCOPE} https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile`,
-      prompt: 'select_account consent',
-      callback: (resp) => {
-        if (settled) return;
-        settled = true;
-        resolve(resp);
-      },
-      error_callback: (err) => {
-        if (settled) return;
-        settled = true;
-        reject(new Error(err?.type || err?.message || 'GIS_POPUP_ERROR'));
-      },
-    });
-
-    client.requestAccessToken({
-      prompt: 'select_account consent',
-      ...(loginHint ? { hint: loginHint } : {}),
-    });
-  });
-
-  if (tokenResp.error || !tokenResp.access_token) {
-    const errCode = tokenResp.error || 'missing_token';
-    const desc = tokenResp.error_description || '';
-    throw new Error(`GIS_OAUTH_ERROR:${errCode}:${desc}`);
-  }
-
-  const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-    headers: { Authorization: `Bearer ${tokenResp.access_token}` },
-  });
-  if (!userRes.ok) {
-    throw new Error('Impossibile leggere il profilo Google collegato per Drive.');
-  }
-  const userInfo = (await userRes.json()) as { email?: string; name?: string };
-  const email = (userInfo.email || '').trim();
-  if (!email) {
-    throw new Error('Email account Google Drive non ricevuta da Google.');
-  }
-
-  setDriveAccessTokenInMemory(email, tokenResp.access_token);
-  return {
-    email,
-    displayName: userInfo.name || undefined,
-    accessToken: tokenResp.access_token,
-  };
-}
-
 /**
  * Connects an additional (or existing) Google account solely to obtain a Google Drive
- * access token in memory. Tries direct Google Identity Services OAuth popup first
- * (avoids Firebase Auth handler storage partitioning / auto-closing in Edge/Chrome --app=),
- * and falls back cleanly to Firebase secondary Auth popup when needed.
+ * access token in memory via Firebase Auth secondary popup.
  */
 export async function connectGoogleDriveAccountPopup(loginHint?: string): Promise<{
   email: string;
@@ -215,33 +107,6 @@ export async function connectGoogleDriveAccountPopup(loginHint?: string): Promis
   drivePopupInFlight = true;
 
   try {
-    const clientId = (firebaseConfig.oAuthClientId || '').trim();
-    if (clientId) {
-      try {
-        return await connectDriveViaGis(clientId, loginHint);
-      } catch (gisErr) {
-        const msg = gisErr instanceof Error ? gisErr.message : String(gisErr);
-        // Only surface hard user/admin denial errors immediately; otherwise try Firebase Auth popup fallback
-        if (msg.includes('access_denied') || msg.includes('admin_policy_enforced')) {
-          throw new Error(
-            'Accesso Google Drive negato dalle policy dell’account Google Workspace o dall’utente (access_denied). Se il tuo dominio aziendale blocca app non verificate, usa "Collega Cartella Google Drive Desktop / OneDrive" qui sotto.'
-          );
-        }
-        if (msg === 'popup_failed_to_open') {
-          throw new Error(
-            'Popup bloccato dal browser: consenti i popup per questo sito e riprova.'
-          );
-        }
-        if (msg === 'popup_closed') {
-          // On localhost/Edge --app=, check Firebase fallback only if GIS was unavailable;
-          // if GIS opened and closed immediately, let user know or try Firebase fallback if origin blocked.
-          console.warn('GIS Drive popup closed, trying Firebase Auth fallback:', msg);
-        } else {
-          console.warn('GIS Drive flow fallback to Firebase popup:', msg);
-        }
-      }
-    }
-
     const secondaryAppName = 'omniadesk-drive-connector';
     const secondaryApp =
       getApps().find((a) => a.name === secondaryAppName) ||
@@ -276,23 +141,11 @@ export async function connectGoogleDriveAccountPopup(loginHint?: string): Promis
     const code = (err as { code?: string })?.code;
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
       throw new Error(
-        'La finestra di accesso Google Drive si è chiusa prima di completare l’autorizzazione. Possibili cause: (1) l’account aziendale Google Workspace blocca app esterne non verificate, oppure (2) la modalità finestra "--app=" di Edge/Chrome isola i popup. Puoi collegare il Drive aziendale istantaneamente tramite "Google Drive per Desktop" usando il pulsante verde acqua qui sotto.'
+        'La finestra di accesso Google Drive è stata chiusa prima di completare l’autorizzazione.'
       );
     }
     if (code === 'auth/popup-blocked') {
       throw new Error('Popup bloccato dal browser: consenti i popup per collegare Google Drive.');
-    }
-    if (code === 'auth/unauthorized-domain') {
-      const host = typeof window !== 'undefined' ? window.location.hostname : '';
-      const port = typeof window !== 'undefined' ? window.location.port : '';
-      if (host === '127.0.0.1' && port) {
-        throw new Error(
-          `Dominio 127.0.0.1 non autorizzato da Firebase Auth. Apri l'app su http://localhost:${port}/ per collegare Google Drive senza errori.`
-        );
-      }
-      throw new Error(
-        `Dominio "${host}" non autorizzato in Firebase Authentication (auth/unauthorized-domain). Aggiungi "${host}" nei Domini Autorizzati della Console Firebase oppure usa "Collega Cartella Google Drive Desktop / OneDrive" qui sotto.`
-      );
     }
     throw err;
   } finally {

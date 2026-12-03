@@ -652,13 +652,38 @@ export const ComuneDetailModal: React.FC<ComuneDetailModalProps> = ({
                   <div className="text-slate-500">Inizio Lavorazione</div>
                   <div className="font-mono font-bold text-emerald-800">{order.dataOraInizioLavorazione || '-'}</div>
                 </div>
-                <div className="p-2 bg-slate-50 rounded border border-slate-200">
+                <div className="p-2 bg-slate-50 rounded border border-slate-200 space-y-1">
                   <div className="text-slate-500">Mail Attivazione</div>
                   <div className="font-mono font-bold text-blue-900">{order.dataOraAttivazione || '-'}</div>
+                  {(order.attivazioniServizi?.allineamento ||
+                    order.attivazioniServizi?.scadenze ||
+                    order.attivazioniServizi?.altro) && (
+                    <div className="flex flex-col gap-0.5 text-[10px] font-mono text-slate-700 pt-0.5">
+                      {order.attivazioniServizi?.allineamento && (
+                        <span>Allin.: {order.attivazioniServizi.allineamento}</span>
+                      )}
+                      {order.attivazioniServizi?.scadenze && (
+                        <span>Scad.: {order.attivazioniServizi.scadenze}</span>
+                      )}
+                      {order.attivazioniServizi?.altro && (
+                        <span>Altro: {order.attivazioniServizi.altro}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <div className="p-2 bg-slate-50 rounded border border-slate-200">
+                <div className="p-2 bg-slate-50 rounded border border-slate-200 space-y-1">
                   <div className="text-slate-500">Invio Report</div>
                   <div className="font-mono font-bold text-slate-900">{order.dataOraReport || '-'}</div>
+                  {(order.reportServizi?.allineamento || order.reportServizi?.scadenze) && (
+                    <div className="flex flex-col gap-0.5 text-[10px] font-mono text-slate-700 pt-0.5">
+                      {order.reportServizi?.allineamento && (
+                        <span>Rep. Allin.: {order.reportServizi.allineamento}</span>
+                      )}
+                      {order.reportServizi?.scadenze && (
+                        <span>Rep. Scad.: {order.reportServizi.scadenze}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="p-2 bg-slate-50 rounded border border-slate-200">
                   <div className="text-slate-500">Data Fattura</div>

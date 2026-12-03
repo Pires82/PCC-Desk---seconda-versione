@@ -16,6 +16,7 @@ import {
   Download,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { MASTER_ADMIN_EMAIL } from '../utils/security';
 
 export type ActiveTab =
   | 'ordini'
@@ -42,6 +43,7 @@ interface NavbarProps {
   onOpenCommandPalette?: () => void;
   onOpenSetupWizard?: () => void;
   isSharedCollaborator?: boolean;
+  ownerEmail?: string | null;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -60,6 +62,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenCommandPalette,
   onOpenSetupWizard,
   isSharedCollaborator = false,
+  ownerEmail = null,
 }) => {
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-2xs">
@@ -110,14 +113,21 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <span className="hidden sm:inline font-semibold max-w-[160px] truncate" title={cloudUserEmail}>
                   {cloudUserEmail}
                 </span>
-                {isSharedCollaborator && (
+                {isSharedCollaborator ? (
                   <span
                     className="hidden md:inline px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-bold"
-                    title="Connesso all'archivio condiviso con l'account personale"
+                    title={`Collaboratore · I dati appartengono all'account principale ${ownerEmail || MASTER_ADMIN_EMAIL}`}
                   >
-                    Condiviso
+                    Collaboratore · Dati di {ownerEmail || MASTER_ADMIN_EMAIL}
                   </span>
-                )}
+                ) : cloudUserEmail.trim().toLowerCase() === MASTER_ADMIN_EMAIL.toLowerCase() ? (
+                  <span
+                    className="hidden md:inline px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold"
+                    title="Account principale proprietario di tutti i dati"
+                  >
+                    Principale
+                  </span>
+                ) : null}
                 <span className="sm:hidden font-semibold">Cloud</span>
                 <button
                   type="button"

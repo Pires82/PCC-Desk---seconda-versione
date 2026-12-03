@@ -21,7 +21,8 @@ import {
 } from '../services/outlookBridge';
 import { triggerFileDownload } from '../utils/storage';
 import { downloadLocalWindowsPack } from '../utils/localPackageBuilder';
-import { verifyPassepartoutCode } from '../utils/security';
+import { getPreferredCloudAppUrl, verifyPassepartoutCode } from '../utils/security';
+import { ACTIVE_FIREBASE_INFO } from '../firebase';
 import {
   Download,
   Terminal,
@@ -435,7 +436,7 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
             <label className="block text-xs font-bold text-blue-950">
               Modalità di Apertura del Gestionale PCC Desk
             </label>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 onClick={() => {
@@ -448,18 +449,13 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                 }`}
               >
-                Locale Offline (localhost:5678)
+                App Locale su PC (localhost:5678 · Zero 404)
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setIncludeLocalWebApp(false);
-                  if (
-                    (appUrl.includes('127.0.0.1') || appUrl.includes('localhost')) &&
-                    typeof window !== 'undefined'
-                  ) {
-                    setAppUrl(window.location.origin);
-                  }
+                  setAppUrl(getPreferredCloudAppUrl());
                 }}
                 className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition cursor-pointer ${
                   !includeLocalWebApp
@@ -467,23 +463,39 @@ export const PythonAppTab: React.FC<PythonAppTabProps> = ({
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                 }`}
               >
-                URL Web Remoto
+                Cloud Pubblicato + Fallback Locale
               </button>
             </div>
           </div>
-          <p className="text-[11px] text-blue-800">
+          <p className="text-[11px] text-blue-800 leading-relaxed">
             {includeLocalWebApp
-              ? 'Lo ZIP include l’intero gestionale nella cartella webapp/: lavora al 100% sul tuo PC Windows su http://localhost:5678 (compatibile con Google Drive e Firebase).'
-              : 'Apre l’URL remoto configurato mantenendo attivo il ponte silenzioso locale su 127.0.0.1:5678.'}
+              ? 'Lo ZIP include sempre l’intera App Web su http://localhost:5678/ (si apre subito senza errori 404 su qualsiasi PC). Per usare Login Google, Sync Casa/Ufficio e Google Drive da localhost, aggiungi una sola volta "localhost" nei Domini Autorizzati della Console Firebase.'
+              : 'Usa l’URL Cloud condiviso (funziona solo dopo aver cliccato "Share / Condividi App" su Google AI Studio). Lo ZIP include comunque l’App Locale: se l’URL Cloud risponde 404 o sei offline, il connettore apre in automatico http://localhost:5678/.'}
           </p>
-          <input
-            type="url"
-            value={appUrl}
-            onChange={(e) => setAppUrl(e.target.value)}
-            disabled={includeLocalWebApp}
-            placeholder="http://localhost:5678/"
-            className="w-full px-3 py-2 text-xs font-mono border border-blue-200 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-600 focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-          />
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="url"
+              value={appUrl}
+              onChange={(e) => setAppUrl(e.target.value)}
+              disabled={includeLocalWebApp}
+              placeholder={includeLocalWebApp ? 'http://localhost:5678/' : getPreferredCloudAppUrl()}
+              className="flex-1 px-3 py-2 text-xs font-mono border border-blue-200 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-600 focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+            />
+            <a
+              href={
+                ACTIVE_FIREBASE_INFO.isCustomOverride
+                  ? `https://console.firebase.google.com/project/${ACTIVE_FIREBASE_INFO.projectId}/authentication/settings`
+                  : 'https://console.firebase.google.com/'
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center px-3 py-2 text-[11px] font-bold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg transition whitespace-nowrap shrink-0"
+            >
+              {ACTIVE_FIREBASE_INFO.isCustomOverride
+                ? 'Autorizza "localhost" in Firebase →'
+                : 'Apri Console Firebase →'}
+            </a>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

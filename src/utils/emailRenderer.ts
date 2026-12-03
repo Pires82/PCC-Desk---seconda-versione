@@ -1,4 +1,4 @@
-import { Order, MaterialeDettaglio, PlaceholderDefinition } from '../types';
+import { Order, MaterialeDettaglio, PlaceholderDefinition, EmailAttachmentPayload } from '../types';
 import { triggerFileDownload } from './storage';
 import {
   sanitizeTemplateHtml,
@@ -13,6 +13,47 @@ export interface RenderedEmail {
   body: string;
   bodyHtml?: string;
 }
+
+export const isAvvioCategory = (cat?: string): boolean => {
+  const c = (cat || '').trim();
+  return c === 'Avvio' || c === 'Avvio allineamento' || c === 'Avvio scadenze' || c === 'Avvio altro';
+};
+
+export const isReportCategory = (cat?: string): boolean => {
+  const c = (cat || '').trim();
+  return c === 'Report allineamento' || c === 'Report scadenze';
+};
+
+export const getStepLavorazioneLabel = (trimestre?: string): string => {
+  switch (trimestre) {
+    case 'T1_APRILE':
+      return 'Primo step';
+    case 'T2_LUGLIO':
+      return 'Secondo step';
+    case 'T3_OTTOBRE':
+      return 'Terzo step';
+    case 'T4_GENNAIO':
+      return 'Ultimo step';
+    default:
+      return 'Primo step';
+  }
+};
+
+export const getScadenzaTrimestreDate = (trimestre?: string, anno?: number): string => {
+  const y = anno || new Date().getFullYear();
+  switch (trimestre) {
+    case 'T1_APRILE':
+      return `30/04/${y}`;
+    case 'T2_LUGLIO':
+      return `31/07/${y}`;
+    case 'T3_OTTOBRE':
+      return `31/10/${y}`;
+    case 'T4_GENNAIO':
+      return `31/01/${y + 1}`;
+    default:
+      return `30/04/${y}`;
+  }
+};
 
 export const cleanComuneName = (name: string): string => {
   if (!name) return '';
@@ -351,37 +392,39 @@ export const buildDynamicActivationRequest = (order: Partial<Order>): string => 
 };
 
 /**
- * Genera l'elenco dinamico per i SOLLECITI:
+ * Genera l'elenco dinamico puntato per il materiale mancante e i solleciti:
  * include SOLO le tipologie di dati non ancora ricevute ('No' o '-'), escludendo ciò che è 'Sì' o 'Fare senza',
- * con le rispettive date calcolate automaticamente dall'ordine.
+ * con le rispettive date calcolate automaticamente dall'ordine e punteggiatura ; / . finale.
  */
 export const buildDynamicMissingRequest = (order: Partial<Order>): string => {
   const dates = calculateOrderEmailDates(order);
   const mat = order.materiale;
-  const lines: string[] = [];
+  const items: string[] = [];
 
   if (!mat || mat.passwordRicevuta === 'No' || mat.passwordRicevuta === '-') {
-    lines.push('- Password / credenziali di accesso al portale');
+    items.push('•\tCredenziali di accesso alla Piattaforma dei Crediti Commerciali (Profilo Responsabile del Comune)');
   }
   if (!mat || mat.nonPagate === 'No' || mat.nonPagate === '-') {
-    lines.push(`- Elenco fatture non pagate alla data del ${dates.dataNonPagate}`);
+    items.push(`•\tElenco delle eventuali fatture non saldate e note di credito aperte al ${dates.dataNonPagate} (Formato Excel)`);
   }
   if (!mat || mat.flusso003 === 'No' || mat.flusso003 === '-') {
-    let line003 = `- Flusso 003 con i dati di pagamento compresi ${dates.periodo003}`;
+    let line003 = `•\tEstrazione, dal proprio gestionale, del modello 003/Gestione pagamenti (o modello simile) in riferimento alle fatture con data pagamento compresa tra il ${dates.data003Da} e il ${dates.data003A} (Formato Excel)`;
     if (dates.hasPre2019Arrears) {
       line003 += ` (per le fatture precedenti al 2019 non occorrono i dati di pagamento)`;
     }
-    lines.push(line003);
+    items.push(line003);
   }
 
-  if (lines.length === 0) {
+  if (items.length === 0) {
     if (mat?.exportRicevuto === 'No') {
-      return '- Export dati dal gestionale';
+      return '•\tExport dati dal gestionale.';
     }
     return 'Tutta la documentazione fondamentale risulta già ricevuta.';
   }
 
-  return lines.join('\n');
+  return items
+    .map((item, idx) => (idx < items.length - 1 ? `${item};` : `${item}.`))
+    .join('\n');
 };
 
 export const MATERIAL_TRIGGER_CONDITION_OPTIONS: {
@@ -922,6 +965,7 @@ export const buildQueueItemsForRules = (params: {
         sequenzaId: rule.sequenzaId,
         sequenzaStep: rule.sequenzaStep,
         modalitaInvioM365: rule.modalitaInvioM365,
+        isSimulation: Boolean(ignoreScheduleDate),
       });
     });
   });
@@ -960,6 +1004,8 @@ export const PLACEHOLDER_SOURCE_FIELDS: { id: string; label: string }[] = [
   { id: 'gestionale', label: 'Gestionale dell\'Ente' },
   { id: 'meseAcquisto', label: 'Mese di Acquisto Ordine' },
   { id: 'trimestre', label: 'Trimestre di Lavorazione con Data' },
+  { id: 'stepLavorazione', label: 'Step Lavorazione (Primo step / Secondo step / Terzo step / Ultimo step)' },
+  { id: 'scadenzaTrimestre', label: 'Scadenza Trimestre (30/04, 31/07, 31/10, 31/01 anno succ.)' },
   { id: 'annoCompetenza', label: 'Anno Competenza Esercizio' },
   { id: 'annoCorrente', label: 'Anno Corrente di Calendario (es. 2026)' },
   { id: 'nomeUtente', label: 'Nome Utente (Username)' },
@@ -969,7 +1015,7 @@ export const PLACEHOLDER_SOURCE_FIELDS: { id: string; label: string }[] = [
   { id: 'spidTelefonoOtp', label: 'Telefono OTP SPID' },
   { id: 'spidNote', label: 'Note Credenziali SPID' },
   { id: 'materialeInviato', label: 'Stato Completo 4 Voci Materiale' },
-  { id: 'materialeMancanteElenco', label: 'Elenco Documenti Mancanti (con date)' },
+  { id: 'materialeMancanteElenco', label: 'Elenco Puntato Materiale Mancante (con date dinamiche)' },
   { id: 'statoNonPagate', label: 'Stato Singolo: Non Pagate' },
   { id: 'stato003', label: 'Stato Singolo: Flusso 003' },
   { id: 'statoPassword', label: 'Stato Singolo: Password Ricevuta' },
@@ -997,13 +1043,15 @@ export const DEFAULT_PLACEHOLDERS: import('../types').PlaceholderDefinition[] = 
   { id: 'PH-25', tag: '{{data_003_a}}', label: 'Data FINE Pagamenti 003 (es. 30/09/2027)', example: '30/09/2027', group: 'Periodo', sourceField: 'data003A' },
   { id: 'PH-26', tag: '{{periodo_003}}', label: 'Intervallo Completo Pagamenti 003', example: 'dal 01/01/2019 al 30/09/2027', group: 'Periodo', sourceField: 'periodo003' },
   { id: 'PH-27', tag: '{{richiesta_materiale_avvio}}', label: 'Elenco Dinamico Avvio (Password sempre + Non pagate + 003 con date)', example: '- Password...\n- Non pagate al 30/06/2027\n- Flusso 003 dal 01/01/2027 al 30/06/2027', group: 'Materiale', sourceField: 'richiestaMaterialeAvvio' },
-  { id: 'PH-28', tag: '{{richiesta_materiale_mancante}}', label: 'Elenco Dinamico Mancanti (Solo voci "No" con date esatte)', example: '- Flusso 003 dal 01/01/2019 al 30/09/2027', group: 'Materiale', sourceField: 'richiestaMaterialeMancante' },
+  { id: 'PH-28', tag: '{{richiesta_materiale_mancante}}', label: 'Elenco Puntato Dinamico Mancanti (Solo voci "No" con date esatte)', example: '•\tCredenziali di accesso alla Piattaforma dei Crediti Commerciali (Profilo Responsabile del Comune);\n•\tEstrazione, dal proprio gestionale, del modello 003/Gestione pagamenti...', group: 'Materiale', sourceField: 'richiestaMaterialeMancante' },
   { id: 'PH-29', tag: '{{anni_arretrati}}', label: 'Anni Arretrati Rilevati', example: '2015 - 2026', group: 'Periodo', sourceField: 'anniArretrati' },
   { id: 'PH-30', tag: '{{nota_arretrati_pre_2019}}', label: 'Nota Automatica Esenzione Pagamenti Pre-2019', example: 'Per le fatture precedenti al 2019 non sono richiesti i dati di pagamento sullo 003.', group: 'Periodo', sourceField: 'notaArretratiPre2019' },
   { id: 'PH-4', tag: '{{anni_allineare}}', label: 'Anni da Allineare', example: '2026 - 2028', group: 'Ente', sourceField: 'anniAllineare' },
   { id: 'PH-5', tag: '{{anni_scadenze}}', label: 'Anni Correzione Scadenze', example: '2026 - 2028', group: 'Ente', sourceField: 'anniScadenze' },
   { id: 'PH-6', tag: '{{gestionale}}', label: 'Gestionale dell\'Ente', example: 'Maggioli', group: 'Ente', sourceField: 'gestionale' },
   { id: 'PH-7', tag: '{{trimestre}}', label: 'Trimestre di Lavorazione con Data', example: '1° Trimestre (al 31/03)', group: 'Periodo', sourceField: 'trimestre' },
+  { id: 'PH-57', tag: '{{step_lavorazione}}', label: 'Step Lavorazione (Primo/Secondo/Terzo/Ultimo step)', example: 'Primo step', group: 'Periodo', sourceField: 'stepLavorazione' },
+  { id: 'PH-58', tag: '{{scadenza_trimestre}}', label: 'Scadenza Trimestre (30/04, 31/07, 31/10, 31/01 anno succ.)', example: '30/04/2026', group: 'Periodo', sourceField: 'scadenzaTrimestre' },
   { id: 'PH-8', tag: '{{anno_competenza}}', label: 'Anno Competenza Esercizio', example: '2027', group: 'Periodo', sourceField: 'annoCompetenza' },
   { id: 'PH-56', tag: '{{anno_corrente}}', label: 'Anno Corrente di Calendario (es. 2026)', example: '2026', group: 'Periodo', sourceField: 'annoCorrente' },
   { id: 'PH-9', tag: '{{nome_utente}}', label: 'Nome Utente (Username)', example: 'desio_tributi', group: 'Accesso', sourceField: 'nomeUtente' },
@@ -1017,7 +1065,7 @@ export const DEFAULT_PLACEHOLDERS: import('../types').PlaceholderDefinition[] = 
   { id: 'PH-16', tag: '{{telefono}}', label: 'Telefono Principale (con referente)', example: '0362 3921 (Centralino)', group: 'Contatti', sourceField: 'telefono' },
   { id: 'PH-17', tag: '{{telefoni}}', label: 'Tutti i Telefoni con Intestatari', example: '0362 3921 (Centralino), 335 1234567 (Mariani)', group: 'Contatti', sourceField: 'telefoni' },
   { id: 'PH-18', tag: '{{materiale_inviato}}', label: 'Stato Completo 4 Voci Materiale', example: 'Non pagate: Sì | 003: Fare senza | Password: No | Export: In elaborazione 13/11/2026', group: 'Materiale', sourceField: 'materialeInviato' },
-  { id: 'PH-19', tag: '{{materiale_mancante_elenco}}', label: 'Elenco Documenti Mancanti (con date calcolate)', example: 'Non pagate al 30/06/2027, Flusso 003 (pagamenti dal 01/01/2027 al 30/06/2027)', group: 'Materiale', sourceField: 'materialeMancanteElenco' },
+  { id: 'PH-19', tag: '{{materiale_mancante_elenco}}', label: 'Elenco Puntato Documenti Mancanti (con date calcolate)', example: '•\tCredenziali di accesso alla Piattaforma dei Crediti Commerciali (Profilo Responsabile del Comune);\n•\tEstrazione, dal proprio gestionale, del modello 003/Gestione pagamenti (o modello simile) in riferimento alle fatture con data pagamento compresa tra il 01/01/2026 e il 30/09/2026 (Formato Excel).', group: 'Materiale', sourceField: 'materialeMancanteElenco' },
   { id: 'PH-20', tag: '{{data_ora_attivazione}}', label: 'Data e Ora Mail Attivazione', example: '24/10/2026 10:30', group: 'Avanzamento', sourceField: 'dataOraAttivazione' },
   { id: 'PH-21', tag: '{{data_odierna}}', label: 'Data Odierna', example: '30/10/2026', group: 'Avanzamento', sourceField: 'dataOdierna' },
   { id: 'PH-22', tag: '{{note}}', label: 'Note Pratica', example: 'Note operative', group: 'Note', sourceField: 'note' },
@@ -1131,8 +1179,7 @@ export function buildOrderFieldValuesMap(order: Order): Record<string, string> {
       ? `In elaborazione ${mat.exportData}`
       : mat.exportRicevuto;
   const matSummary = `Non pagate: ${mat.nonPagate} | 003: ${mat.flusso003} | Password: ${mat.passwordRicevuta} | Export: ${exportLabel}`;
-  const mancanti = getMaterialeMancanteList(mat, order);
-  const mancantiStr = mancanti.length > 0 ? mancanti.join(', ') : 'Nessun materiale mancante (Tutto ricevuto)';
+  const mancantiStr = buildDynamicMissingRequest(order);
 
   const cleanName = cleanComuneName(order.nomeComune);
   const comuneDi = cleanName ? `Comune di ${cleanName}` : '';
@@ -1192,11 +1239,13 @@ export function buildOrderFieldValuesMap(order: Order): Record<string, string> {
     anniArretrati: emailDates.anniArretrati,
     notaArretratiPre2019: emailDates.notaArretratiPre2019,
     richiestaMaterialeAvvio: buildDynamicActivationRequest(order),
-    richiestaMaterialeMancante: buildDynamicMissingRequest(order),
+    richiestaMaterialeMancante: mancantiStr,
     gestionale: order.gestionale || 'Non specificato',
     annoCompetenza: String(order.annoCompetenza || ''),
     annoCorrente: String(new Date().getFullYear()),
     trimestre: getTrimestreLabel(order.trimestre, order.annoCompetenza),
+    stepLavorazione: getStepLavorazioneLabel(order.trimestre),
+    scadenzaTrimestre: getScadenzaTrimestreDate(order.trimestre, order.annoCompetenza),
     nomeUtente: order.credenziali?.nomeUtente || '',
     password: order.credenziali?.password || '',
     tipoCredenziali: tipoCredStr,
@@ -1311,7 +1360,8 @@ export const renderTemplateHtml = (
   const fieldValues = buildOrderFieldValuesMap(order);
   let result = sanitizeTemplateHtml(html);
 
-  const toSafeHtmlVal = (val: string) => escapeHtml(val).replace(/\r?\n/g, '<br>');
+  const toSafeHtmlVal = (val: string) =>
+    escapeHtml(val).replace(/\t/g, '&nbsp;&nbsp;&nbsp;&nbsp;').replace(/\r?\n/g, '<br>');
 
   if (customPlaceholders && customPlaceholders.length > 0) {
     const sorted = [...customPlaceholders]
@@ -1359,12 +1409,22 @@ export const createOutlookWebLink = (to: string, subject: string, body: string):
   return `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 };
 
+const wrapBase64Lines = (b64: string): string => {
+  const clean = (b64 || '').replace(/\s+/g, '');
+  const chunks: string[] = [];
+  for (let i = 0; i < clean.length; i += 76) {
+    chunks.push(clean.slice(i, i + 76));
+  }
+  return chunks.join('\r\n');
+};
+
 export const generateEmlFileContent = (
   to: string,
   subject: string,
   body: string,
   sender?: string,
-  bodyHtml?: string
+  bodyHtml?: string,
+  attachments?: EmailAttachmentPayload[]
 ): string => {
   const dateStr = new Date().toUTCString();
   const cleanSender = (sender || '').trim();
@@ -1379,36 +1439,66 @@ export const generateEmlFileContent = (
     `X-Unsent: 1`,
   ];
 
-  if (bodyHtml && bodyHtml.trim()) {
-    const boundary = `----=_PCCDesk_${Date.now()}`;
-    const fullHtml = wrapEmailHtmlDocument(bodyHtml);
+  const validAtts = (attachments || []).filter((a) => a && a.name && a.contentBase64);
+
+  const buildBodyPartLines = (): string[] => {
+    if (bodyHtml && bodyHtml.trim()) {
+      const boundary = `----=_PCCDeskAlt_${Date.now()}`;
+      const fullHtml = wrapEmailHtmlDocument(bodyHtml);
+      return [
+        `Content-Type: multipart/alternative; boundary="${boundary}"`,
+        ``,
+        `--${boundary}`,
+        `Content-Type: text/plain; charset=utf-8; format=flowed`,
+        `Content-Transfer-Encoding: 8bit`,
+        ``,
+        body,
+        ``,
+        `--${boundary}`,
+        `Content-Type: text/html; charset=utf-8`,
+        `Content-Transfer-Encoding: 8bit`,
+        ``,
+        fullHtml,
+        ``,
+        `--${boundary}--`,
+      ];
+    }
     return [
-      ...baseHeaders,
-      `Content-Type: multipart/alternative; boundary="${boundary}"`,
-      ``,
-      `--${boundary}`,
       `Content-Type: text/plain; charset=utf-8; format=flowed`,
       `Content-Transfer-Encoding: 8bit`,
       ``,
       body,
+    ];
+  };
+
+  if (validAtts.length > 0) {
+    const mixBoundary = `----=_PCCDeskMix_${Date.now()}`;
+    const attParts: string[] = [];
+    for (const att of validAtts) {
+      const safeName = att.name.replace(/["\r\n]/g, '_');
+      const mime = att.mimeType || 'application/octet-stream';
+      attParts.push(
+        `--${mixBoundary}`,
+        `Content-Type: ${mime}; name="${safeName}"`,
+        `Content-Disposition: attachment; filename="${safeName}"`,
+        `Content-Transfer-Encoding: base64`,
+        ``,
+        wrapBase64Lines(att.contentBase64)
+      );
+    }
+    return [
+      ...baseHeaders,
+      `Content-Type: multipart/mixed; boundary="${mixBoundary}"`,
       ``,
-      `--${boundary}`,
-      `Content-Type: text/html; charset=utf-8`,
-      `Content-Transfer-Encoding: 8bit`,
+      `--${mixBoundary}`,
+      ...buildBodyPartLines(),
       ``,
-      fullHtml,
-      ``,
-      `--${boundary}--`,
+      ...attParts,
+      `--${mixBoundary}--`,
     ].join('\r\n');
   }
 
-  return [
-    ...baseHeaders,
-    `Content-Type: text/plain; charset=utf-8; format=flowed`,
-    `Content-Transfer-Encoding: 8bit`,
-    ``,
-    body,
-  ].join('\r\n');
+  return [...baseHeaders, ...buildBodyPartLines()].join('\r\n');
 };
 
 export const downloadAsEml = (
@@ -1417,9 +1507,10 @@ export const downloadAsEml = (
   body: string,
   filenameSuffix?: string,
   bodyHtml?: string,
-  senderEmail?: string
+  senderEmail?: string,
+  attachments?: EmailAttachmentPayload[]
 ): void => {
-  const content = generateEmlFileContent(to, subject, body, senderEmail, bodyHtml);
+  const content = generateEmlFileContent(to, subject, body, senderEmail, bodyHtml, attachments);
   const cleanSubject = (subject || 'mail').replace(/[^a-zA-Z0-9_-]/g, '_').substring(0, 30);
   const cleanSuffix = (filenameSuffix || 'ente').replace(/^Comune\s+di\s+/i, '').replace(/[^a-zA-Z0-9_-]/g, '_');
   const filename = `Outlook_${cleanSubject}_${cleanSuffix}_${Date.now()}.eml`;

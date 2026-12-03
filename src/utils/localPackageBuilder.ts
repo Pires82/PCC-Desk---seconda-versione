@@ -14,6 +14,8 @@ import {
 } from './pythonScriptGenerator';
 import { createZipBlob, ZipEntryInput } from './zipBuilder';
 import { triggerFileDownload } from './storage';
+import { loadCustomFirebaseConfig } from '../firebase';
+import { getPreferredCloudAppUrl } from './security';
 
 export interface LocalWindowsPackOptions {
   orders?: Order[];
@@ -56,34 +58,36 @@ function base64ToUint8Array(base64: string): Uint8Array {
 export async function downloadLocalWindowsPack(
   opts: LocalWindowsPackOptions
 ): Promise<LocalWindowsPackResult> {
-  const includeLocalWebApp = opts.includeLocalWebApp !== false;
+  const preferLocalPrimary = opts.includeLocalWebApp !== false;
   const sender = opts.outlookSenderEmail.trim();
   const effectiveTestRecipient = (opts.testRecipientEmail || sender).trim();
 
   let webappEntries: ZipEntryInput[] = [];
   let webappIncluded = false;
 
-  if (includeLocalWebApp) {
-    try {
-      const res = await fetch('/api/local-webapp-bundle', { method: 'GET' });
-      if (res.ok) {
-        const json = (await res.json()) as RemoteBundleResponse;
-        if (json.ok && Array.isArray(json.files) && json.files.length > 0) {
-          webappEntries = json.files.map((f) => ({
-            name: f.path,
-            content: base64ToUint8Array(f.base64),
-          }));
-          webappIncluded = true;
-        }
+  // Always bundle the built local webapp so PCCDesk_Outlook.exe never shows a 404 page
+  // even if the Cloud URL hasn't been published/shared yet or the PC is offline.
+  try {
+    const res = await fetch('/api/local-webapp-bundle', { method: 'GET' });
+    if (res.ok) {
+      const json = (await res.json()) as RemoteBundleResponse;
+      if (json.ok && Array.isArray(json.files) && json.files.length > 0) {
+        webappEntries = json.files.map((f) => ({
+          name: f.path,
+          content: base64ToUint8Array(f.base64),
+        }));
+        webappIncluded = true;
       }
-    } catch {
-      webappIncluded = false;
     }
+  } catch {
+    webappIncluded = false;
   }
 
-  const effectiveAppUrl = webappIncluded
-    ? 'http://localhost:5678/'
-    : (opts.appUrl || '').trim();
+  const effectiveAppUrl = preferLocalPrimary
+    ? webappIncluded
+      ? 'http://localhost:5678/'
+      : (opts.appUrl || '').trim()
+    : (opts.appUrl || '').trim() || (webappIncluded ? 'http://localhost:5678/' : '');
 
   const orders = opts.orders ?? [];
   const templates = opts.templates ?? [];
@@ -117,6 +121,9 @@ export async function downloadLocalWindowsPack(
       activeYear: opts.currentYear ?? null,
       activeQuarter: opts.currentQuarter ?? null,
       webAppUrl: effectiveAppUrl,
+      fallbackLocalUrl: webappIncluded ? 'http://localhost:5678/' : '',
+      cloudWebAppUrl: getPreferredCloudAppUrl(),
+      customFirebaseConfig: loadCustomFirebaseConfig() || null,
       outlookPaired: false,
       outlookSenderEmail: sender,
       autoStartWindows: true,

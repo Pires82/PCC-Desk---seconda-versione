@@ -1,7 +1,42 @@
 import { SecurityConfig } from '../types';
 
 export const MASTER_ADMIN_EMAIL = 'birredda@gmail.com';
+export const DEFAULT_COLLABORATOR_EMAIL = 'andrea.piredda@progettoomnia.it';
+export const DETACHED_WORK_EMAIL_MARKER = '__DETACHED__';
+export const CLOUD_APP_URL =
+  'https://ais-pre-jzzekg7r3gppcrocppvsne-985143273015.europe-west2.run.app';
 export const SECURITY_PRESET_MARKER = '[v2]';
+
+export function cleanSharedWorkEmailValue(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed.toUpperCase() === DETACHED_WORK_EMAIL_MARKER) return '';
+  return trimmed.toLowerCase();
+}
+
+export function getPairedWorkEmail(signedInEmail?: string | null): string {
+  const norm = (signedInEmail || '').trim().toLowerCase();
+  if (!norm) return '';
+  if (norm === MASTER_ADMIN_EMAIL.toLowerCase()) {
+    return DEFAULT_COLLABORATOR_EMAIL.toLowerCase();
+  }
+  if (norm === DEFAULT_COLLABORATOR_EMAIL.toLowerCase()) {
+    return MASTER_ADMIN_EMAIL.toLowerCase();
+  }
+  return '';
+}
+
+export function getPreferredCloudAppUrl(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    const origin = window.location.origin;
+    if (origin.includes('://ais-dev-')) {
+      return origin.replace('://ais-dev-', '://ais-pre-');
+    }
+    if (origin.startsWith('https://') && !origin.includes('localhost') && !origin.includes('127.0.0.1')) {
+      return origin;
+    }
+  }
+  return CLOUD_APP_URL;
+}
 
 export function hasSecurityPresetV2(config?: Pick<SecurityConfig, 'updatedBy'> | null): boolean {
   return Boolean(config?.updatedBy && config.updatedBy.includes(SECURITY_PRESET_MARKER));

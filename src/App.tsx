@@ -6,11 +6,16 @@ import {
   clearAllDriveAccessTokensFromMemory,
   connectGoogleDriveAccountPopup,
   getDriveAccessTokenFromMemory,
+  ACTIVE_FIREBASE_INFO,
+  loadCustomFirebaseConfig,
+  saveCustomFirebaseConfig,
 } from './firebase';
 import {
   resolveWorkspaceContext,
   syncSharedWorkEmailInCloud,
   migrateLocalDataToCloudIfNeeded,
+  mergePersonalCloudDataIntoSharedWorkspace,
+  adoptLegacyCollaboratorWorkspaceIfNeeded,
   subscribeUserOrders,
   subscribeUserTemplates,
   subscribeUserRules,
@@ -52,6 +57,8 @@ import { ImportMergeMode } from './components/ImportExcelModal';
 import {
   clearLocalOutlookBridgeData,
   checkOutlookBridgeHealth,
+  dispatchViaOutlookBridge,
+  fetchLocalBootstrapData,
 } from './services/outlookBridge';
 import {
   loadOrders,
@@ -101,6 +108,9 @@ import {
   cleanComuneName,
   advanceYearRange,
   buildQueueItemsForRules,
+  isAvvioCategory,
+  isReportCategory,
+  DEFAULT_PLACEHOLDERS,
 } from './utils/emailRenderer';
 import {
   isVerifiedGoogleAdmin,
@@ -109,6 +119,10 @@ import {
   DEFAULT_PASSEPARTOUT_HASH,
   hasSecurityPresetV2,
   withSecurityPresetMarker,
+  getPairedWorkEmail,
+  getPreferredCloudAppUrl,
+  DETACHED_WORK_EMAIL_MARKER,
+  cleanSharedWorkEmailValue,
 } from './utils/security';
 import { Navbar, ActiveTab } from './components/Navbar';
 import { OrdersTab } from './components/OrdersTab';
@@ -177,12 +191,22 @@ export default function App() {
   // Period management states (Current Year and Current Quarter)
   const [currentYear, setCurrentYear] = useState<number>(() => new Date().getFullYear());
   const [currentQuarter, setCurrentQuarter] = useState<Trimestre>('T1_APRILE');
-  const [periodNotification, setPeriodNotification] = useState<{ message: string; sub?: string } | null>(null);
+  const [periodNotification, setPeriodNotification] = useState<{
+    message: string;
+    sub?: string;
+    actionUrl?: string;
+    actionLabel?: string;
+    onAction?: () => void;
+    secondaryUrl?: string;
+    secondaryLabel?: string;
+  } | null>(null);
 
   // Firebase Cloud Real-Time Sync states
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [workspaceContext, setWorkspaceContext] = useState<WorkspaceContext | null>(null);
-  const [sharedWorkEmail, setSharedWorkEmail] = useState<string>(() => loadSharedWorkEmail());
+  const [sharedWorkEmail, setSharedWorkEmail] = useState<string>(() =>
+    cleanSharedWorkEmailValue(loadSharedWorkEmail())
+  );
   const [cloudStatus, setCloudStatus] = useState<'local' | 'connecting' | 'synced' | 'error'>('local');
   const activeWorkspaceUid = workspaceContext?.workspaceUid || cloudUser?.uid || '';
   const activeAuthorizedEmails = useMemo(
@@ -210,6 +234,10 @@ export default function App() {
     rules: new Set(),
   });
   const logsRef = useRef<EmailLog[]>(logs);
+  const ordersRef = useRef<Order[]>(orders);
+  useEffect(() => {
+    ordersRef.current = orders;
+  }, [orders]);
 
   // Modals States
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
@@ -231,6 +259,7 @@ export default function App() {
   const [isSetupWizardOpen, setIsSetupWizardOpen] = useState<boolean>(
     () => !loadSetupCompleted() || !loadOutlookSenderEmail().trim()
   );
+  const [wizardExpandFirebase, setWizardExpandFirebase] = useState<boolean>(false);
   const [openImportTrigger, setOpenImportTrigger] = useState(0);
   const [newOrderResetTrigger, setNewOrderResetTrigger] = useState(0);
 
@@ -284,8 +313,8 @@ export default function App() {
     saveQueuedEmails(queuedEmails);
   }, [queuedEmails]);
 
-  // When running locally via PCCDesk_Outlook.exe / avvia_app_windows.bat (http://127.0.0.1:5678),
-  // hydrate pre-configured sender email & period from dati_gestionale.json so user works immediately.
+  // When running locally via PCCDesk_Outlook.exe / avvia_app_windows.bat (http://127.0.0.1:5678 or localhost:5678),
+  // hydrate pre-configured sender email, period, custom Firebase config, and local snapshot from dati_gestionale.json.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const host = window.location?.hostname || '';
@@ -309,6 +338,75 @@ export default function App() {
           ['T1_APRILE', 'T2_LUGLIO', 'T3_OTTOBRE', 'T4_GENNAIO'].includes(health.activeQuarter)
         ) {
           setCurrentQuarter(health.activeQuarter as Trimestre);
+        }
+      })
+      .catch(() => {});
+
+    fetchLocalBootstrapData()
+      .then((boot) => {
+        if (cancelled || !boot?.ok) return;
+
+        if (
+          boot.customFirebaseConfig?.projectId &&
+          boot.customFirebaseConfig?.apiKey &&
+          boot.customFirebaseConfig?.authDomain &&
+          boot.customFirebaseConfig?.appId &&
+          !loadCustomFirebaseConfig() &&
+          boot.customFirebaseConfig.projectId !== ACTIVE_FIREBASE_INFO.projectId
+        ) {
+          const alreadyReloaded = sessionStorage.getItem('omniadesk_fb_bootstrapped');
+          if (!alreadyReloaded) {
+            sessionStorage.setItem('omniadesk_fb_bootstrapped', '1');
+            saveCustomFirebaseConfig(boot.customFirebaseConfig);
+            window.location.reload();
+            return;
+          }
+        }
+
+        const bootSender = (boot.outlookSenderEmail || '').trim();
+        if (bootSender && !loadOutlookSenderEmail().trim()) {
+          setOutlookSenderEmail(bootSender);
+          saveOutlookSenderEmail(bootSender);
+        }
+
+        if (!auth.currentUser) {
+          if (loadOrders().length === 0 && Array.isArray(boot.orders) && boot.orders.length > 0) {
+            const cleanBootOrders = (boot.orders as Order[]).filter((o) => !isLegacyDemoOrder(o));
+            if (cleanBootOrders.length > 0) {
+              setOrders(cleanBootOrders);
+              saveOrders(cleanBootOrders);
+            }
+          }
+          if (
+            loadTemplates().length === 0 &&
+            Array.isArray(boot.templates) &&
+            boot.templates.length > 0
+          ) {
+            const cleanBootTpls = (boot.templates as EmailTemplate[]).filter(
+              (t) => !isLegacyPreseededTemplate(t)
+            );
+            if (cleanBootTpls.length > 0) {
+              setTemplates(cleanBootTpls);
+              saveTemplates(cleanBootTpls);
+            }
+          }
+          if (loadRules().length === 0 && Array.isArray(boot.rules) && boot.rules.length > 0) {
+            const cleanBootRules = (boot.rules as AutomationRule[]).filter(
+              (r) => !isLegacyPreseededRule(r)
+            );
+            if (cleanBootRules.length > 0) {
+              setRules(cleanBootRules);
+              saveRules(cleanBootRules);
+            }
+          }
+          if (
+            Array.isArray(boot.placeholders) &&
+            boot.placeholders.length > 0 &&
+            loadPlaceholders().length <= DEFAULT_PLACEHOLDERS.length
+          ) {
+            setPlaceholders(boot.placeholders as PlaceholderDefinition[]);
+            savePlaceholders(boot.placeholders as PlaceholderDefinition[]);
+          }
         }
       })
       .catch(() => {});
@@ -381,9 +479,37 @@ export default function App() {
         return added.length > 0 ? [...prev, ...added] : prev;
       });
     };
+    const initTimer = setTimeout(runScan, 1200);
     const interval = setInterval(runScan, 60 * 1000);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(interval);
+    };
   }, [autoSchedulerEnabled]);
+
+  // Automatic Outlook PC dispatch for non-simulated queued items with modalitaInvioM365 = 'send' | 'draft'
+  const isMountedRef = useRef<boolean>(true);
+  const autoSchedulerEnabledRef = useRef<boolean>(autoSchedulerEnabled);
+  useEffect(() => {
+    autoSchedulerEnabledRef.current = autoSchedulerEnabled;
+  }, [autoSchedulerEnabled]);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const inFlightQueueIdsRef = useRef<Set<string>>(new Set());
+  const isAutoDispatchingRef = useRef<boolean>(false);
+  const autoDispatchDepsRef = useRef({
+    rules,
+    templates,
+    outlookSenderEmail,
+  });
+  useEffect(() => {
+    autoDispatchDepsRef.current = { rules, templates, outlookSenderEmail };
+  }, [rules, templates, outlookSenderEmail]);
 
   // Undo History Helpers
   const pushUndoSnapshot = useCallback((snapshot: Order[]) => {
@@ -493,31 +619,69 @@ export default function App() {
 
       setCloudStatus('connecting');
       try {
-        const localWorkEmail = loadSharedWorkEmail();
-        let wsCtx = await resolveWorkspaceContext(user, localWorkEmail);
+        const myEmail = (user.email || '').trim().toLowerCase();
+        const localWorkEmail = cleanSharedWorkEmailValue(loadSharedWorkEmail());
+        const fallbackWorkEmail = localWorkEmail || getPairedWorkEmail(myEmail);
+        let wsCtx = await resolveWorkspaceContext(user, fallbackWorkEmail);
         if (cancelled) return;
 
-        // If primary owner already configured a work email locally before signing in, apply & backfill now
-        if (
-          !wsCtx.isCollaborator &&
-          localWorkEmail &&
-          localWorkEmail !== wsCtx.sharedWorkEmail &&
-          (user.email || '').trim().toLowerCase() !== localWorkEmail
-        ) {
-          const syncedShare = await syncSharedWorkEmailInCloud(
-            user,
-            localWorkEmail,
-            wsCtx.sharedWorkEmail
+        // If birredda@gmail.com signs in, adopt any legacy data created earlier under work account
+        if (!wsCtx.isCollaborator && myEmail === MASTER_ADMIN_EMAIL.toLowerCase()) {
+          const adoptedCount = await adoptLegacyCollaboratorWorkspaceIfNeeded(user, wsCtx).catch(
+            (aErr) => {
+              console.warn('Adopt legacy workspace warning:', aErr);
+              return 0;
+            }
           );
           if (cancelled) return;
-          wsCtx = {
-            ...wsCtx,
-            sharedWorkEmail: syncedShare.sharedWorkEmail,
-            authorizedEmails: syncedShare.authorizedEmails,
-          };
-        } else if (!wsCtx.isCollaborator && wsCtx.sharedWorkEmail) {
-          saveSharedWorkEmail(wsCtx.sharedWorkEmail);
-          setSharedWorkEmail(wsCtx.sharedWorkEmail);
+          if (adoptedCount > 0) {
+            setPeriodNotification({
+              message: `Archivio trasferito sotto account principale (${adoptedCount} elementi)`,
+              sub: `Tutti i dati precedenti sono ora di proprietà di ${MASTER_ADMIN_EMAIL}.`,
+            });
+            setTimeout(() => setPeriodNotification(null), 6000);
+          }
+        }
+
+        // Auto-pair birredda@gmail.com <-> andrea.piredda@progettoomnia.it ONLY if not explicitly detached
+        if (!wsCtx.isCollaborator) {
+          if (wsCtx.isExplicitlyDetached) {
+            saveSharedWorkEmail('');
+            setSharedWorkEmail('');
+          } else {
+            const desiredWorkEmail =
+              localWorkEmail || wsCtx.sharedWorkEmail || getPairedWorkEmail(myEmail);
+            if (
+              desiredWorkEmail &&
+              desiredWorkEmail !== myEmail &&
+              (desiredWorkEmail !== wsCtx.sharedWorkEmail ||
+                !wsCtx.authorizedEmails.includes(desiredWorkEmail))
+            ) {
+              try {
+                const syncedShare = await syncSharedWorkEmailInCloud(
+                  user,
+                  desiredWorkEmail,
+                  wsCtx.sharedWorkEmail
+                );
+                if (cancelled) return;
+                wsCtx = {
+                  ...wsCtx,
+                  sharedWorkEmail: syncedShare.sharedWorkEmail,
+                  authorizedEmails: syncedShare.authorizedEmails,
+                  isExplicitlyDetached: syncedShare.isExplicitlyDetached,
+                };
+                if (syncedShare.sharedWorkEmail) {
+                  saveSharedWorkEmail(syncedShare.sharedWorkEmail);
+                  setSharedWorkEmail(syncedShare.sharedWorkEmail);
+                }
+              } catch (syncErr) {
+                console.warn('Auto-pairing work email warning:', syncErr);
+              }
+            } else if (wsCtx.sharedWorkEmail) {
+              saveSharedWorkEmail(wsCtx.sharedWorkEmail);
+              setSharedWorkEmail(wsCtx.sharedWorkEmail);
+            }
+          }
         }
 
         setWorkspaceContext(wsCtx);
@@ -531,8 +695,23 @@ export default function App() {
             loadLogs(),
             loadPlaceholders(),
             wsCtx.authorizedEmails
+          ).catch((mErr) => console.warn('Local->Cloud migration warning:', mErr));
+          if (cancelled) return;
+        } else {
+          const mergedCount = await mergePersonalCloudDataIntoSharedWorkspace(user, wsCtx).catch(
+            (mErr) => {
+              console.warn('Personal->Shared workspace merge warning:', mErr);
+              return 0;
+            }
           );
           if (cancelled) return;
+          if (mergedCount > 0) {
+            setPeriodNotification({
+              message: `Archivio unificato automaticamente (${mergedCount} elementi)`,
+              sub: `I tuoi dati sono ora gestiti sotto ${wsCtx.ownerEmail} e sincronizzati con ${myEmail}.`,
+            });
+            setTimeout(() => setPeriodNotification(null), 6000);
+          }
         }
 
         unsubOrders = subscribeUserOrders(
@@ -676,7 +855,27 @@ export default function App() {
             cloudPlaceholderIdsRef.current = new Set(cloudPhs.map((p) => sanitizeDocId(p.id)));
             if (cloudPhs.length > 0) {
               hadCloudPlaceholdersRef.current = true;
-              setPlaceholders(cloudPhs);
+              const existingTags = new Set(cloudPhs.map((p) => p.tag.toLowerCase()));
+              const missingBuiltin = DEFAULT_PLACEHOLDERS.filter(
+                (def) =>
+                  ['{{anno_corrente}}', '{{step_lavorazione}}', '{{scadenza_trimestre}}'].includes(
+                    def.tag
+                  ) && !existingTags.has(def.tag.toLowerCase())
+              );
+              if (missingBuiltin.length > 0) {
+                const mergedPhs = [...cloudPhs, ...missingBuiltin];
+                setPlaceholders(mergedPhs);
+                if (!wsCtx.isCollaborator) {
+                  replaceAllPlaceholdersInCloud(
+                    wsCtx.workspaceUid,
+                    mergedPhs,
+                    cloudPlaceholderIdsRef.current,
+                    wsCtx.authorizedEmails
+                  ).catch(console.error);
+                }
+              } else {
+                setPlaceholders(cloudPhs);
+              }
             } else if (hadCloudPlaceholdersRef.current) {
               setPlaceholders([]);
             }
@@ -760,14 +959,17 @@ export default function App() {
   }, []);
 
   const handleSaveSharedWorkEmail = async (nextWorkEmail: string) => {
-    const clean = nextWorkEmail.trim().toLowerCase();
+    const rawTrimmed = nextWorkEmail.trim();
+    const isDetaching =
+      !rawTrimmed || rawTrimmed.toUpperCase() === DETACHED_WORK_EMAIL_MARKER;
+    const clean = isDetaching ? '' : cleanSharedWorkEmailValue(rawTrimmed);
     saveSharedWorkEmail(clean);
     setSharedWorkEmail(clean);
 
     if (cloudUser && workspaceContext && !workspaceContext.isCollaborator) {
       const res = await syncSharedWorkEmailInCloud(
         cloudUser,
-        clean,
+        isDetaching ? DETACHED_WORK_EMAIL_MARKER : clean,
         workspaceContext.sharedWorkEmail
       );
       setWorkspaceContext((prev) =>
@@ -776,20 +978,23 @@ export default function App() {
               ...prev,
               sharedWorkEmail: res.sharedWorkEmail,
               authorizedEmails: res.authorizedEmails,
+              isExplicitlyDetached: res.isExplicitlyDetached,
             }
           : prev
       );
       setPeriodNotification({
         message: res.sharedWorkEmail
           ? `Account lavoro autorizzato: ${res.sharedWorkEmail}`
-          : 'Condivisione account lavoro rimossa',
+          : 'Account lavoro sganciato definitivamente dai dati',
         sub: res.sharedWorkEmail
           ? 'Ora accedendo dall’ufficio con questa email Google vedrai gli stessi identici dati.'
-          : 'Solo il tuo account personale accede ora all’archivio Firebase.',
+          : `Solo l’account principale (${workspaceContext.ownerEmail}) accede ora all’archivio Firebase.`,
       });
-      setTimeout(() => setPeriodNotification(null), 5000);
+      setTimeout(() => setPeriodNotification(null), 6000);
     }
   };
+
+  const handleDetachWorkEmail = () => handleSaveSharedWorkEmail(DETACHED_WORK_EMAIL_MARKER);
 
   const isSigningInRef = useRef(false);
 
@@ -821,10 +1026,23 @@ export default function App() {
       } else if (code === 'auth/unauthorized-domain') {
         console.warn('Google Sign-In unauthorized domain:', window.location.hostname);
         setCloudStatus('error');
-        setPeriodNotification({
-          message: 'Dominio non autorizzato in Firebase',
-          sub: `Aggiungi "${window.location.hostname}" nei domini autorizzati di Firebase Auth.`,
-        });
+        if (ACTIVE_FIREBASE_INFO.isCustomOverride) {
+          setPeriodNotification({
+            message: `Dominio "${window.location.hostname}" non autorizzato nel tuo Firebase`,
+            sub: `Aggiungi "${window.location.hostname}" nei Domini autorizzati della Console Firebase oppure cambia credenziali.`,
+            actionUrl: `https://console.firebase.google.com/project/${ACTIVE_FIREBASE_INFO.projectId}/authentication/settings`,
+            actionLabel: 'Autorizza dominio in Firebase',
+            secondaryUrl: getPreferredCloudAppUrl(),
+            secondaryLabel: 'Apri App Cloud',
+          });
+        } else {
+          setPeriodNotification({
+            message: 'Accesso Google diretto disponibile dall’App Web Cloud',
+            sub: 'In locale (localhost) Google blocca il login popup. Attiva "Share" su AI Studio una volta sola e accedi da lì con 1 clic (Outlook sul PC resta comunque collegato).',
+            actionUrl: getPreferredCloudAppUrl(),
+            actionLabel: 'Apri App Web Cloud',
+          });
+        }
       } else {
         console.warn('Google Sign-In failed:', code || err);
         setCloudStatus('error');
@@ -833,7 +1051,7 @@ export default function App() {
           sub: 'Verifica la connessione o consenti i popup e riprova.',
         });
       }
-      setTimeout(() => setPeriodNotification(null), 5000);
+      setTimeout(() => setPeriodNotification(null), code === 'auth/unauthorized-domain' ? 12000 : 5000);
     } finally {
       isSigningInRef.current = false;
     }
@@ -1182,8 +1400,14 @@ export default function App() {
         materiale: { ...source.materiale },
         dataOraInizioLavorazione: source.dataOraInizioLavorazione,
         dataOraAttivazione: source.dataOraAttivazione,
+        attivazioniServizi: source.attivazioniServizi
+          ? { ...source.attivazioniServizi }
+          : o.attivazioniServizi,
         fattoStepPrecedente: source.fattoStepPrecedente,
         dataOraReport: source.dataOraReport,
+        reportServizi: source.reportServizi
+          ? { ...source.reportServizi }
+          : o.reportServizi,
         dataFattura: source.dataFattura,
         haArretrati: source.haArretrati,
         arretratiFatturati: source.arretratiFatturati,
@@ -1913,7 +2137,7 @@ export default function App() {
     const affectedOrders: Order[] = [];
     const primaryUpdated: Array<{ prev: Order; next: Order }> = [];
 
-    let nextOrders = orders.map((o) => {
+    let nextOrders = ordersRef.current.map((o) => {
       const isMatch = targetOrderId
         ? o.id === targetOrderId
         : !o.cestinato &&
@@ -1938,6 +2162,7 @@ export default function App() {
       }
     }
 
+    ordersRef.current = nextOrders;
     setOrders(nextOrders);
 
     if (cloudUser && activeWorkspaceUid) {
@@ -1954,22 +2179,162 @@ export default function App() {
     }
   };
 
-  const handleUpdateOrderActivation = (targetOrder: Order, timestamp: string) => {
-    const nextActivation = targetOrder.dataOraAttivazione?.trim()
-      ? targetOrder.dataOraAttivazione
-      : timestamp;
-    const baseNext: Order = {
-      ...targetOrder,
-      dataOraAttivazione: nextActivation,
-      stato: targetOrder.stato === 'In attesa materiale' ? 'Servizio attivo' : targetOrder.stato,
+  const handleExportJsonBackup = () => {
+    const backup = {
+      app: "PCC Desk",
+      version: "3.1",
+      exportedAt: new Date().toISOString(),
+      orders,
+      templates,
+      rules,
+      placeholders,
+      logs,
+      queuedEmails,
     };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pcc_desk_backup_completo_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportJsonBackup = async (file: File) => {
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      if (!data) {
+        throw new Error('File JSON vuoto o non valido');
+      }
+      const importedOrders = Array.isArray(data) ? data : (Array.isArray(data.orders) ? data.orders : []);
+      const importedTemplates = Array.isArray(data.templates) ? data.templates : [];
+      const importedRules = Array.isArray(data.rules) ? data.rules : [];
+      const importedPlaceholders = Array.isArray(data.placeholders) ? data.placeholders : [];
+      const importedLogs = Array.isArray(data.logs) ? data.logs : [];
+      const importedQueued = Array.isArray(data.queuedEmails) ? data.queuedEmails : [];
+
+      if (importedOrders.length > 0) {
+        setOrders(importedOrders);
+        const firstOrder = importedOrders[0];
+        if (firstOrder.annoCompetenza && typeof firstOrder.annoCompetenza === 'number') {
+          setCurrentYear(firstOrder.annoCompetenza);
+        }
+        if (firstOrder.trimestre && ['T1_APRILE', 'T2_LUGLIO', 'T3_OTTOBRE', 'T4_GENNAIO'].includes(firstOrder.trimestre)) {
+          setCurrentQuarter(firstOrder.trimestre);
+        }
+      }
+      if (importedTemplates.length > 0) setTemplates(importedTemplates);
+      if (importedRules.length > 0) setRules(importedRules);
+      if (importedPlaceholders.length > 0) setPlaceholders(importedPlaceholders);
+      if (importedLogs.length > 0) setLogs(importedLogs);
+      if (importedQueued.length > 0) setQueuedEmails(importedQueued);
+
+      if (cloudUser && activeWorkspaceUid) {
+        if (importedOrders.length > 0) {
+          await batchSyncImportedOrdersInCloud(activeWorkspaceUid, importedOrders, cloudOrderIdsRef.current, [], activeAuthorizedEmails).catch(console.error);
+        }
+        if (importedRules.length > 0) {
+          await batchUpsertRulesInCloud(activeWorkspaceUid, importedRules, cloudRuleIdsRef.current, activeAuthorizedEmails).catch(console.error);
+        }
+        if (importedPlaceholders.length > 0) {
+          await replaceAllPlaceholdersInCloud(activeWorkspaceUid, importedPlaceholders, cloudPlaceholderIdsRef.current, activeAuthorizedEmails).catch(console.error);
+        }
+        for (const tpl of importedTemplates) {
+          await upsertTemplateInCloud(activeWorkspaceUid, tpl, cloudTemplateIdsRef.current.has(sanitizeDocId(tpl.id)), activeAuthorizedEmails).catch(console.error);
+        }
+      }
+
+      setPeriodNotification({
+        message: 'Backup completo ripristinato con successo!',
+        sub: `Importati: ${importedOrders.length} ordini, ${importedTemplates.length} modelli, ${importedRules.length} regole.${cloudUser ? ' Sincronizzati su Cloud.' : ''}`,
+      });
+      setTimeout(() => setPeriodNotification(null), 6000);
+    } catch (err) {
+      console.error('Import backup error:', err);
+      alert('Errore durante l’importazione del file di backup JSON.');
+    }
+  };
+
+  const handlePostSendOrderUpdate = (
+    orderId: string,
+    opts: {
+      template?: EmailTemplate;
+      sequenzaStep?: number;
+      ruleCondition?: string;
+      timestamp?: string;
+    }
+  ) => {
+    const targetOrder = ordersRef.current.find((o) => o.id === orderId);
+    if (!targetOrder) return;
+
+    const now = new Date();
+    const dStr = now.toLocaleDateString('it-IT');
+    const tStr = now.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    const stamp = opts.timestamp || `${dStr} ${tStr}`;
+    const isoNow = now.toISOString();
+    const cat = opts.template?.categoria;
+
+    let baseNext: Order = { ...targetOrder, ultimoInvio: isoNow };
+
+    const isAvvio =
+      isAvvioCategory(cat) ||
+      opts.sequenzaStep === 1 ||
+      opts.ruleCondition === 'attivazione_da_inviare';
+
+    if (isAvvio) {
+      const prevAtt = targetOrder.attivazioniServizi || {};
+      const nextAtt = { ...prevAtt };
+      if (cat === 'Avvio allineamento') {
+        nextAtt.allineamento = stamp;
+      } else if (cat === 'Avvio scadenze') {
+        nextAtt.scadenze = stamp;
+      } else if (cat === 'Avvio altro') {
+        nextAtt.altro = stamp;
+      }
+
+      baseNext = {
+        ...baseNext,
+        dataOraAttivazione: stamp,
+        attivazioniServizi:
+          nextAtt.allineamento || nextAtt.scadenze || nextAtt.altro ? nextAtt : prevAtt,
+        stepSequenzaCompletato: Math.max(targetOrder.stepSequenzaCompletato || 0, 1),
+        stato:
+          targetOrder.stato === 'In attesa materiale'
+            ? 'Servizio attivo'
+            : targetOrder.stato,
+      };
+    } else if (isReportCategory(cat)) {
+      const prevRep = targetOrder.reportServizi || {};
+      const nextRep = {
+        ...prevRep,
+        ...(cat === 'Report allineamento' ? { allineamento: stamp } : {}),
+        ...(cat === 'Report scadenze' ? { scadenze: stamp } : {}),
+      };
+      baseNext = {
+        ...baseNext,
+        dataOraReport: stamp,
+        reportServizi: nextRep,
+      };
+    } else {
+      baseNext = {
+        ...baseNext,
+        ultimoSollecitoAt: isoNow,
+        stepSequenzaCompletato: opts.sequenzaStep
+          ? Math.max(targetOrder.stepSequenzaCompletato || 0, opts.sequenzaStep)
+          : targetOrder.stepSequenzaCompletato,
+      };
+    }
+
     const tracked = trackOrderChanges(targetOrder, baseNext);
-    let nextOrders = orders.map((o) => (o.id === targetOrder.id ? tracked : o));
+    let nextOrders = ordersRef.current.map((o) => (o.id === orderId ? tracked : o));
     const sibRes = syncOrderToArrearsSiblings(nextOrders, tracked, targetOrder);
     nextOrders = sibRes.nextOrders;
 
+    ordersRef.current = nextOrders;
     setOrders(nextOrders);
-    setSendEmailTargetOrder((prev) => (prev && prev.id === targetOrder.id ? tracked : prev));
+    setSendEmailTargetOrder((prev) => (prev && prev.id === orderId ? tracked : prev));
+
     if (cloudUser && activeWorkspaceUid) {
       const toSync = [tracked, ...sibRes.updatedSiblings];
       for (const ord of toSync) {
@@ -1982,6 +2347,139 @@ export default function App() {
       }
     }
   };
+
+  // Keep latest callbacks accessible inside automatic background dispatch effect
+  const autoCallbacksRef = useRef({
+    handleLogSent,
+    handlePostSendOrderUpdate,
+    handleSaveRule: (r: AutomationRule) => {
+      setRules((prev) => {
+        const idx = prev.findIndex((x) => x.id === r.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = r;
+          return next;
+        }
+        return [...prev, r];
+      });
+    },
+  });
+  autoCallbacksRef.current = {
+    handleLogSent,
+    handlePostSendOrderUpdate,
+    handleSaveRule: (saved: AutomationRule) => {
+      setRules((prev) => {
+        const idx = prev.findIndex((r) => r.id === saved.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = saved;
+          return next;
+        }
+        return [...prev, saved];
+      });
+      if (cloudUser && activeWorkspaceUid) {
+        upsertRuleInCloud(
+          activeWorkspaceUid,
+          saved,
+          cloudRuleIdsRef.current.has(sanitizeDocId(saved.id)),
+          activeAuthorizedEmails
+        ).catch(console.error);
+      }
+    },
+  };
+
+  useEffect(() => {
+    if (!autoSchedulerEnabled || isAutoDispatchingRef.current) return;
+    const eligible = queuedEmails.filter(
+      (q) =>
+        q.stato === 'In attesa' &&
+        !q.isSimulation &&
+        (q.modalitaInvioM365 === 'send' || q.modalitaInvioM365 === 'draft') &&
+        Boolean(q.destinatarioEmail.trim()) &&
+        !inFlightQueueIdsRef.current.has(q.id)
+    );
+    if (eligible.length === 0) return;
+
+    isAutoDispatchingRef.current = true;
+
+    (async () => {
+      try {
+        const health = await checkOutlookBridgeHealth();
+        if (!isMountedRef.current || !autoSchedulerEnabledRef.current || !health?.ok) return;
+
+        for (const item of eligible) {
+          if (!isMountedRef.current || !autoSchedulerEnabledRef.current) break;
+          if (inFlightQueueIdsRef.current.has(item.id)) continue;
+          inFlightQueueIdsRef.current.add(item.id);
+          const mode = item.modalitaInvioM365 === 'draft' ? 'draft' : 'send';
+
+          try {
+            const deps = autoDispatchDepsRef.current;
+            const sender = deps.outlookSenderEmail.trim() || health.selectedSender || '';
+            const res = await dispatchViaOutlookBridge({
+              to: item.destinatarioEmail,
+              subject: item.oggetto,
+              body: item.corpo,
+              bodyHtml: item.corpoHtml,
+              mode,
+              senderEmail: sender,
+            });
+
+            if (!isMountedRef.current) break;
+
+            setQueuedEmails((prev) =>
+              prev.map((q) =>
+                q.id === item.id ? { ...q, stato: mode === 'send' ? 'Inviata' : 'Bozza' } : q
+              )
+            );
+
+            const rule = deps.rules.find((r) => r.id === item.regolaId);
+            if (rule) {
+              autoCallbacksRef.current.handleSaveRule({
+                ...rule,
+                totaleInvii: (rule.totaleInvii || 0) + 1,
+              });
+            }
+
+            autoCallbacksRef.current.handleLogSent(
+              {
+                id: `LOG-AUTO-${Date.now().toString().slice(-5)}-${Math.random()
+                  .toString(36)
+                  .slice(2, 5)}`,
+                dataInvio: new Date().toISOString(),
+                comune: item.nomeComune,
+                email: item.destinatarioEmail,
+                oggetto: item.oggetto,
+                templateNome: item.templateNome,
+                regolaNome: item.regolaNome,
+                canale: 'Programma Outlook PC',
+                stato: mode === 'send' ? 'Successo' : 'Bozza creata',
+                note: `Invio automatico: ${res.status} (Mittente: ${
+                  res.usedAccount || sender || 'predefinito'
+                })`,
+              },
+              item.ordineId
+            );
+
+            if (mode === 'send') {
+              const tpl = deps.templates.find((t) => t.id === item.templateId);
+              autoCallbacksRef.current.handlePostSendOrderUpdate(item.ordineId, {
+                template: tpl,
+                sequenzaStep: item.sequenzaStep,
+                ruleCondition: rule?.condizioneMateriale,
+              });
+            }
+          } catch (err) {
+            console.warn(`Auto-dispatch Outlook failed for ${item.nomeComune}:`, err);
+          } finally {
+            inFlightQueueIdsRef.current.delete(item.id);
+          }
+        }
+      } finally {
+        isAutoDispatchingRef.current = false;
+      }
+    })();
+  }, [queuedEmails, autoSchedulerEnabled]);
 
   const handleClearLogs = () => {
     const idsToDelete = logs.map((l) => l.id);
@@ -2053,11 +2551,18 @@ export default function App() {
     setCurrentQuarter(quarter);
     setOutlookSenderEmail(outlookEmail);
 
-    if (workGoogleEmail.trim().toLowerCase() !== sharedWorkEmail) {
-      await handleSaveSharedWorkEmail(workGoogleEmail).catch(console.error);
+    const cleanWizardWorkEmail = cleanSharedWorkEmailValue(workGoogleEmail);
+    if (
+      !workspaceContext?.isCollaborator &&
+      cleanWizardWorkEmail !== cleanSharedWorkEmailValue(sharedWorkEmail)
+    ) {
+      await handleSaveSharedWorkEmail(
+        cleanWizardWorkEmail || DETACHED_WORK_EMAIL_MARKER
+      ).catch(console.error);
     }
 
-    if (dataChoice === 'empty_sheet' || dataChoice === 'import_excel') {
+    // Protect shared Cloud database: never wipe cloud orders/logs/rules from the initial setup wizard
+    if (dataChoice === 'empty_sheet' && !cloudUser) {
       clearLocalOutlookBridgeData().catch(() => {});
       const allOrderIds = orders.map((o) => o.id);
       const allLogIds = logs.map((l) => l.id);
@@ -2067,29 +2572,15 @@ export default function App() {
       if (allOrderIds.length > 0) {
         pushUndoSnapshot(orders);
         setOrders([]);
-        if (cloudUser && activeWorkspaceUid) {
-          batchDeleteOrdersInCloud(activeWorkspaceUid, allOrderIds).catch(console.error);
-        }
       }
       if (allLogIds.length > 0) {
         setLogs([]);
-        if (cloudUser && activeWorkspaceUid) {
-          clearLogsInCloud(activeWorkspaceUid, allLogIds).catch(console.error);
-        }
       }
       if (queuedEmails.length > 0) {
         setQueuedEmails([]);
       }
       if (hasRuleCounters) {
         setRules(resetRules);
-        if (cloudUser && activeWorkspaceUid && resetRules.length > 0) {
-          batchUpsertRulesInCloud(
-            activeWorkspaceUid,
-            resetRules,
-            cloudRuleIdsRef.current,
-            activeAuthorizedEmails
-          ).catch(console.error);
-        }
       }
     }
 
@@ -2158,6 +2649,7 @@ export default function App() {
         onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
         onOpenSetupWizard={() => setIsSetupWizardOpen(true)}
         isSharedCollaborator={Boolean(workspaceContext?.isCollaborator)}
+        ownerEmail={workspaceContext?.ownerEmail || null}
       />
 
       {/* Main Container */}
@@ -2215,6 +2707,7 @@ export default function App() {
             onUpdateRule={handleSaveRule}
             onDeleteRule={handleDeleteRule}
             onUpdateOrder={handleSaveOrder}
+            onPostSendOrderUpdate={handlePostSendOrderUpdate}
             onRolloverRules={handleRolloverRules}
             onOpenNewRuleModal={handleNewRule}
             onEditRule={handleEditRule}
@@ -2298,7 +2791,7 @@ export default function App() {
         outlookSenderEmail={outlookSenderEmail}
         onChangeOutlookSenderEmail={setOutlookSenderEmail}
         onLogSent={handleLogSent}
-        onUpdateOrderActivation={handleUpdateOrderActivation}
+        onPostSendOrderUpdate={handlePostSendOrderUpdate}
         preferredCategory={sendEmailPreferredCategory}
       />
 
@@ -2330,6 +2823,7 @@ export default function App() {
             setOutlookSenderEmail(effectiveEmail);
           }
           if (markCompleted) saveSetupCompleted(true);
+          setWizardExpandFirebase(false);
           setIsSetupWizardOpen(false);
         }}
         currentYear={currentYear}
@@ -2341,12 +2835,16 @@ export default function App() {
         cloudUserEmail={cloudUser?.email || null}
         cloudStatus={cloudStatus}
         workspaceContext={workspaceContext}
-        sharedWorkEmail={sharedWorkEmail}
+        sharedWorkEmail={cleanSharedWorkEmailValue(sharedWorkEmail)}
         driveTargetsCount={driveTargets.filter((t) => t.autoSync).length + localHandles.length}
         outlookSenderEmail={outlookSenderEmail}
         onCloudSignIn={handleCloudSignIn}
         onSaveSharedWorkEmail={handleSaveSharedWorkEmail}
+        onDetachWorkEmail={handleDetachWorkEmail}
         onOpenDriveSync={() => setIsDriveSyncModalOpen(true)}
+        initialExpandFirebase={wizardExpandFirebase}
+        onExportJsonBackup={handleExportJsonBackup}
+        onImportJsonBackup={handleImportJsonBackup}
         onCompleteSetup={handleCompleteSetupWizard}
       />
 
@@ -2355,7 +2853,15 @@ export default function App() {
         onClose={() => setIsAdminSecurityModalOpen(false)}
         securityConfig={effectiveSecurityConfig}
         cloudUserEmail={cloudUser?.email || null}
+        sharedWorkEmail={cleanSharedWorkEmailValue(sharedWorkEmail)}
+        isSharedCollaborator={Boolean(workspaceContext?.isCollaborator)}
+        ownerEmail={workspaceContext?.ownerEmail || null}
         onSaveSecurityConfig={handleSaveSecurityConfig}
+        onDetachWorkEmail={handleDetachWorkEmail}
+        onOpenSetupWizard={() => {
+          setIsAdminSecurityModalOpen(false);
+          setIsSetupWizardOpen(true);
+        }}
       />
 
       <DriveSyncModal
@@ -2397,9 +2903,45 @@ export default function App() {
           <div className="w-8 h-8 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0 mt-0.5 font-bold">
             ⚡
           </div>
-          <div className="flex-1 text-xs">
-            <div className="font-bold text-slate-100">{periodNotification.message}</div>
-            {periodNotification.sub && <div className="text-slate-400 mt-0.5">{periodNotification.sub}</div>}
+          <div className="flex-1 text-xs space-y-2">
+            <div>
+              <div className="font-bold text-slate-100">{periodNotification.message}</div>
+              {periodNotification.sub && <div className="text-slate-400 mt-0.5">{periodNotification.sub}</div>}
+            </div>
+            {(periodNotification.onAction || periodNotification.actionUrl || periodNotification.secondaryUrl) && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {periodNotification.onAction ? (
+                  <button
+                    type="button"
+                    onClick={periodNotification.onAction}
+                    className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition cursor-pointer"
+                  >
+                    {periodNotification.actionLabel || 'Configura'}
+                  </button>
+                ) : (
+                  periodNotification.actionUrl && (
+                    <a
+                      href={periodNotification.actionUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition"
+                    >
+                      {periodNotification.actionLabel || 'Apri'}
+                    </a>
+                  )
+                )}
+                {periodNotification.secondaryUrl && (
+                  <a
+                    href={periodNotification.secondaryUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-md bg-slate-700 hover:bg-slate-600 text-slate-100 font-semibold text-[11px] transition"
+                  >
+                    {periodNotification.secondaryLabel || 'Impostazioni'}
+                  </a>
+                )}
+              </div>
+            )}
           </div>
           <button
             type="button"

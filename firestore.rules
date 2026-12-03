@@ -114,8 +114,8 @@ service cloud.firestore {
           'id', 'ownerId', 'authorizedEmails', 'nomeComune', 'anniAllineare', 'anniScadenze',
           'annoCompetenza', 'trimestre', 'servizioScadenze', 'altriServizi',
           'costiServizi', 'credenziali', 'referenti', 'emails', 'telefoni',
-          'materiale', 'dataOraInizioLavorazione', 'dataOraAttivazione',
-          'fattoStepPrecedente', 'dataOraReport', 'dataFattura', 'haArretrati',
+          'materiale', 'dataOraInizioLavorazione', 'dataOraAttivazione', 'attivazioniServizi',
+          'fattoStepPrecedente', 'dataOraReport', 'reportServizi', 'dataFattura', 'haArretrati',
           'arretratiFatturati', 'anniArretrati', 'finito', 'gestionale', 'note',
           'rigaStato', 'rigaCompletata', 'rigaAnnullata', 'rigaInAttesaOrdine',
           'dataScadenzaMateriale', 'dataInserimento', 'meseAcquisto', 'stato',
@@ -144,8 +144,21 @@ service cloud.firestore {
         ))
         && isOptString(data, 'dataOraInizioLavorazione', 60)
         && isOptString(data, 'dataOraAttivazione', 60)
+        && (!('attivazioniServizi' in data) || (
+          data.attivazioniServizi is map
+          && data.attivazioniServizi.keys().hasOnly(['allineamento', 'scadenze', 'altro'])
+          && isOptString(data.attivazioniServizi, 'allineamento', 60)
+          && isOptString(data.attivazioniServizi, 'scadenze', 60)
+          && isOptString(data.attivazioniServizi, 'altro', 60)
+        ))
         && isOptString(data, 'fattoStepPrecedente', 20)
         && isOptString(data, 'dataOraReport', 60)
+        && (!('reportServizi' in data) || (
+          data.reportServizi is map
+          && data.reportServizi.keys().hasOnly(['allineamento', 'scadenze'])
+          && isOptString(data.reportServizi, 'allineamento', 60)
+          && isOptString(data.reportServizi, 'scadenze', 60)
+        ))
         && isOptString(data, 'dataFattura', 60)
         && isOptBool(data, 'haArretrati')
         && isOptBool(data, 'arretratiFatturati')
@@ -395,7 +408,8 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'stato', 'rigaStato', 'rigaCompletata', 'rigaAnnullata', 'rigaInAttesaOrdine',
               'finito', 'fattoStepPrecedente', 'servizioScadenze', 'materiale',
-              'dataOraInizioLavorazione', 'dataOraAttivazione', 'dataOraReport', 'dataFattura',
+              'dataOraInizioLavorazione', 'dataOraAttivazione', 'attivazioniServizi',
+              'dataOraReport', 'reportServizi', 'dataFattura',
               'haArretrati', 'arretratiFatturati', 'anniArretrati', 'ultimoInvio',
               'ultimoSollecitoAt', 'stepSequenzaCompletato', 'storicoModifiche', 'authorizedEmails', 'updatedAt'
             ]) ||
@@ -411,7 +425,7 @@ service cloud.firestore {
               'nomeComune', 'anniAllineare', 'anniScadenze', 'annoCompetenza', 'trimestre',
               'servizioScadenze', 'altriServizi', 'costiServizi', 'credenziali', 'referenti',
               'emails', 'telefoni', 'materiale', 'dataOraInizioLavorazione', 'dataOraAttivazione',
-              'fattoStepPrecedente', 'dataOraReport', 'dataFattura', 'haArretrati',
+              'attivazioniServizi', 'fattoStepPrecedente', 'dataOraReport', 'reportServizi', 'dataFattura', 'haArretrati',
               'arretratiFatturati', 'anniArretrati', 'finito', 'gestionale', 'note',
               'rigaStato', 'rigaCompletata', 'rigaAnnullata', 'rigaInAttesaOrdine',
               'dataScadenzaMateriale', 'dataInserimento', 'meseAcquisto', 'stato',

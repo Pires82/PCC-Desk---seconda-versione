@@ -2,9 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { SecurityConfig } from '../types';
 import {
   MASTER_ADMIN_EMAIL,
+  DEFAULT_COLLABORATOR_EMAIL,
   sha256Hex,
   verifyPassepartoutCode,
 } from '../utils/security';
+import { ACTIVE_FIREBASE_INFO } from '../firebase';
 import {
   X,
   Shield,
@@ -17,6 +19,8 @@ import {
   Eye,
   EyeOff,
   CheckCircle2,
+  UserX,
+  ExternalLink,
 } from 'lucide-react';
 
 interface AdminSecurityModalProps {
@@ -24,7 +28,12 @@ interface AdminSecurityModalProps {
   onClose: () => void;
   securityConfig: SecurityConfig;
   cloudUserEmail?: string | null;
+  sharedWorkEmail?: string;
+  isSharedCollaborator?: boolean;
+  ownerEmail?: string | null;
   onSaveSecurityConfig: (next: SecurityConfig, lockCurrentSession?: boolean) => void;
+  onDetachWorkEmail?: () => Promise<void> | void;
+  onOpenSetupWizard?: () => void;
 }
 
 export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
@@ -32,7 +41,12 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   onClose,
   securityConfig,
   cloudUserEmail,
+  sharedWorkEmail = '',
+  isSharedCollaborator = false,
+  ownerEmail = null,
   onSaveSecurityConfig,
+  onDetachWorkEmail,
+  onOpenSetupWizard,
 }) => {
   const [adminUnlocked, setAdminUnlocked] = useState(false);
 
@@ -56,6 +70,8 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   const [lockReason, setLockReason] = useState(securityConfig.lockReason || '');
   const [confirmDisablePwd, setConfirmDisablePwd] = useState(false);
   const [confirmEmergencyLock, setConfirmEmergencyLock] = useState(false);
+  const [confirmDetachWork, setConfirmDetachWork] = useState(false);
+  const [isDetachingWork, setIsDetachingWork] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [firstSetupAccessPwd, setFirstSetupAccessPwd] = useState('');
   const [firstSetupAccessPwdConfirm, setFirstSetupAccessPwdConfirm] = useState('');
@@ -78,6 +94,8 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       setLockReason(securityConfig.lockReason || '');
       setConfirmDisablePwd(false);
       setConfirmEmergencyLock(false);
+      setConfirmDetachWork(false);
+      setIsDetachingWork(false);
       setStatusMessage(null);
     }
   }, [isOpen, cloudUserEmail, securityConfig.lockReason, securityConfig.adminEmail]);
@@ -265,6 +283,27 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       onClose();
     } else {
       setStatusMessage({ type: 'ok', text: 'Programma e dati SBLOCCATI!' });
+    }
+  };
+
+  const handleDetachWorkAccount = async () => {
+    if (!onDetachWorkEmail) return;
+    setIsDetachingWork(true);
+    setStatusMessage(null);
+    try {
+      await onDetachWorkEmail();
+      setConfirmDetachWork(false);
+      setStatusMessage({
+        type: 'ok',
+        text: `Account lavoro sganciato definitivamente! Solo ${MASTER_ADMIN_EMAIL} accede ora ai dati Firestore.`,
+      });
+    } catch {
+      setStatusMessage({
+        type: 'err',
+        text: 'Impossibile completare lo sgancio su Firestore. Verifica la connessione e riprova.',
+      });
+    } finally {
+      setIsDetachingWork(false);
     }
   };
 
@@ -713,6 +752,87 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                       <span>SBLOCCA TUTTO</span>
                     </button>
                   )}
+                </div>
+              </div>
+
+              {/* 5. Proprietà Dati & Sgancio Account Lavoro */}
+              <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/50 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <UserX className="w-5 h-5 text-indigo-700 shrink-0 mt-0.5" />
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900">
+                      4. Proprietà Dati &amp; Sgancio Account Lavoro ({MASTER_ADMIN_EMAIL})
+                    </h4>
+                    <p className="text-[11px] text-slate-700 mt-0.5 leading-relaxed">
+                      L&apos;archivio principale appartiene a <strong>{ownerEmail || MASTER_ADMIN_EMAIL}</strong>.{' '}
+                      {isSharedCollaborator
+                        ? `Attualmente sei connesso dall'account lavoro (${cloudUserEmail}). Per revocare questo accesso o gestire i membri Firebase, accedi con ${MASTER_ADMIN_EMAIL}.`
+                        : sharedWorkEmail
+                        ? `L'account lavoro attualmente autorizzato sui tuoi dati è "${sharedWorkEmail}". Se lasci l'azienda puoi sganciarlo subito con un clic.`
+                        : `Nessun account lavoro collegato: solo ${MASTER_ADMIN_EMAIL} accede ai tuoi dati.`}
+                    </p>
+                  </div>
+                </div>
+
+                {!isSharedCollaborator && sharedWorkEmail && onDetachWorkEmail && (
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {!confirmDetachWork ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDetachWork(true)}
+                        className="flex items-center gap-1.5 px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg transition shadow-xs cursor-pointer"
+                      >
+                        <UserX className="w-4 h-4" />
+                        <span>Sgancia {sharedWorkEmail} dai Dati</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2 flex-wrap bg-rose-100 border border-rose-300 px-3 py-2 rounded-lg">
+                        <span className="text-xs font-bold text-rose-950">
+                          Confermi la revoca definitiva per {sharedWorkEmail}?
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isDetachingWork}
+                          onClick={handleDetachWorkAccount}
+                          className="px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold rounded-md cursor-pointer disabled:opacity-60"
+                        >
+                          {isDetachingWork ? 'Sgancio...' : 'Sì, Sgancia Ora'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDetachWork(false)}
+                          className="px-2.5 py-1.5 bg-white text-slate-700 border border-slate-300 text-xs font-semibold rounded-md cursor-pointer"
+                        >
+                          Annulla
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                  <a
+                    href={`https://console.firebase.google.com/project/${ACTIVE_FIREBASE_INFO.projectId}/settings/iam`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-800 font-semibold hover:bg-slate-100 transition"
+                  >
+                    <span>Apri Firebase Console (Utenti e autorizzazioni)</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                  {onOpenSetupWizard && (
+                    <button
+                      type="button"
+                      onClick={onOpenSetupWizard}
+                      className="px-2.5 py-1.5 rounded-lg bg-indigo-100 hover:bg-indigo-200 text-indigo-900 font-semibold transition cursor-pointer"
+                    >
+                      Gestisci Condivisione / Progetto Firebase
+                    </button>
+                  )}
+                  <span className="text-slate-500">
+                    (Suggerimento: per un distacco completo futuro, rimuovi{' '}
+                    <code className="font-mono">{DEFAULT_COLLABORATOR_EMAIL}</code> da Utenti e autorizzazioni)
+                  </span>
                 </div>
               </div>
             </>

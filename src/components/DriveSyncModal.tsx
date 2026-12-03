@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { DriveSyncTarget } from '../types';
-import { getDriveAccessTokenFromMemory } from '../firebase';
+import { ACTIVE_FIREBASE_INFO, getDriveAccessTokenFromMemory } from '../firebase';
+import { getPreferredCloudAppUrl } from '../utils/security';
 import {
   LocalFileSyncHandle,
   isFileSystemSyncSupported,
@@ -170,24 +171,56 @@ export const DriveSyncModal: React.FC<DriveSyncModalProps> = ({
 
         <div className="p-6 overflow-y-auto space-y-6 text-xs">
           {errMsg && (
-            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 space-y-2 font-medium">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 space-y-2.5 font-medium">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{errMsg}</span>
               </div>
-              {typeof window !== 'undefined' &&
-                window.location.hostname === '127.0.0.1' &&
-                errMsg.includes('localhost') && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.location.href = window.location.href.replace('127.0.0.1', 'localhost');
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
-                  >
-                    <span>Apri subito su http://localhost:{window.location.port || '5678'}/</span>
-                  </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {typeof window !== 'undefined' &&
+                  window.location.hostname === '127.0.0.1' &&
+                  errMsg.includes('localhost') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.location.href = window.location.href.replace('127.0.0.1', 'localhost');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+                    >
+                      <span>Apri subito su http://localhost:{window.location.port || '5678'}/</span>
+                    </button>
+                  )}
+                {(errMsg.includes('unauthorized-domain') ||
+                  errMsg.includes('Domini Autorizzati') ||
+                  errMsg.includes('non autorizzato')) && (
+                  <>
+                    <a
+                      href={
+                        ACTIVE_FIREBASE_INFO.isCustomOverride
+                          ? `https://console.firebase.google.com/project/${ACTIVE_FIREBASE_INFO.projectId}/authentication/settings`
+                          : 'https://console.firebase.google.com/'
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition"
+                    >
+                      <span>
+                        {ACTIVE_FIREBASE_INFO.isCustomOverride
+                          ? 'Autorizza "localhost" in Firebase Console'
+                          : 'Apri Console Firebase (progetto personale)'}
+                      </span>
+                    </a>
+                    <a
+                      href={getPreferredCloudAppUrl()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-800 bg-white hover:bg-slate-100 border border-rose-300 rounded-lg transition"
+                    >
+                      <span>Apri App Cloud (se già condivisa)</span>
+                    </a>
+                  </>
                 )}
+              </div>
             </div>
           )}
 

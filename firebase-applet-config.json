@@ -1,12 +1,12 @@
 {
-  "projectId": "shining-groove-m5gvv",
-  "appId": "1:130582913310:web:7fb869022d4d39606c690f",
-  "apiKey": "AIzaSyBABrSAP9aiIKXZKe_rvcPUez_kCz4FxMg",
-  "authDomain": "shining-groove-m5gvv.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-gestionalepcc-bb15ced3-f6ba-4f2d-9aff-79b4ac08713d",
-  "storageBucket": "shining-groove-m5gvv.firebasestorage.app",
-  "messagingSenderId": "130582913310",
+  "projectId": "gen-lang-client-0999678300",
+  "appId": "1:244344604658:web:884f677ef634dab8054d6b",
+  "apiKey": "AIzaSyA63CpE2cvUXIyXWqutGzHvxim6Vs8p96U",
+  "authDomain": "gen-lang-client-0999678300.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-pccdesk-b4b1da72-3781-4e1f-b79f-99bc3134cdd2",
+  "storageBucket": "gen-lang-client-0999678300.firebasestorage.app",
+  "messagingSenderId": "244344604658",
   "measurementId": "",
-  "oAuthClientId": "130582913310-fk0fu1e9mqhad4r3dihmgg3lln1mqokg.apps.googleusercontent.com",
+  "oAuthClientId": "244344604658-sr9qpr28vctu9i3vhp2iso8cufne2s1g.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

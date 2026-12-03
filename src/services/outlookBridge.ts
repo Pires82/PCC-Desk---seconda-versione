@@ -1,6 +1,8 @@
 // Client helper per dialogare con l'App Python Windows (outlook_gestionale_app.py)
 // in ascolto su http://127.0.0.1:5678 mentre Microsoft Outlook è aperto sul PC.
 
+import { EmailAttachmentPayload } from '../types';
+
 export const OUTLOOK_BRIDGE_URL =
   typeof window !== 'undefined' && window.location?.port === '5678'
     ? window.location.origin
@@ -31,6 +33,7 @@ export interface OutlookBridgeDispatchPayload {
   mode: 'display' | 'draft' | 'send';
   senderEmail?: string;
   dryRun?: boolean;
+  attachments?: EmailAttachmentPayload[];
 }
 
 export async function checkOutlookBridgeHealth(): Promise<OutlookBridgeHealth | null> {
@@ -127,3 +130,60 @@ export async function clearLocalOutlookBridgeData(): Promise<boolean> {
     return false;
   }
 }
+
+export interface LocalBootstrapData {
+  ok: boolean;
+  orders?: unknown[];
+  templates?: unknown[];
+  rules?: unknown[];
+  placeholders?: unknown[];
+  activeYear?: number | null;
+  activeQuarter?: string | null;
+  outlookSenderEmail?: string;
+  customFirebaseConfig?: {
+    projectId: string;
+    apiKey: string;
+    authDomain: string;
+    appId: string;
+    firestoreDatabaseId?: string;
+    storageBucket?: string;
+    messagingSenderId?: string;
+  } | null;
+}
+
+export async function fetchLocalBootstrapData(): Promise<LocalBootstrapData | null> {
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1800);
+    const res = await fetch(`${OUTLOOK_BRIDGE_URL}/bootstrap-data`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    if (!res.ok) return null;
+    const data = (await res.json()) as LocalBootstrapData;
+    return data?.ok ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveFirebaseConfigToBridge(
+  config: LocalBootstrapData['customFirebaseConfig']
+): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1800);
+    const res = await fetch(`${OUTLOOK_BRIDGE_URL}/save-firebase-config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customFirebaseConfig: config || null }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+

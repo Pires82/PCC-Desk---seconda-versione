@@ -7,7 +7,11 @@ import {
   AutomationRule,
   PlaceholderDefinition,
 } from '../types';
-import { MASTER_ADMIN_EMAIL } from '../utils/security';
+import {
+  MASTER_ADMIN_EMAIL,
+  DEFAULT_COLLABORATOR_EMAIL,
+  getPreferredCloudAppUrl,
+} from '../utils/security';
 import {
   ACTIVE_FIREBASE_INFO,
   FirebaseRuntimeConfig,
@@ -19,8 +23,10 @@ import {
 import {
   checkOutlookBridgeHealth,
   pairOutlookBridge,
+  saveFirebaseConfigToBridge,
   OutlookBridgeHealth,
 } from '../services/outlookBridge';
+import firestoreRulesRaw from '../../firestore.rules?raw';
 import {
   X,
   Calendar,
@@ -44,6 +50,8 @@ import {
   Users,
   Plug,
   Laptop,
+  Copy,
+  KeyRound,
 } from 'lucide-react';
 
 export type InitialDataChoice = 'keep_current' | 'empty_sheet' | 'import_excel';
@@ -65,7 +73,12 @@ interface SetupWizardModalProps {
   outlookSenderEmail: string;
   onCloudSignIn: () => Promise<void> | void;
   onSaveSharedWorkEmail?: (email: string) => Promise<void> | void;
+  onDetachWorkEmail?: () => Promise<void> | void;
   onOpenDriveSync: () => void;
+  initialStep?: number;
+  initialExpandFirebase?: boolean;
+  onExportJsonBackup?: () => void;
+  onImportJsonBackup?: (file: File) => void;
   onCompleteSetup: (options: {
     year: number;
     quarter: Trimestre;
@@ -102,10 +115,15 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   outlookSenderEmail,
   onCloudSignIn,
   onSaveSharedWorkEmail,
+  onDetachWorkEmail,
   onOpenDriveSync,
+  initialStep = 1,
+  initialExpandFirebase = false,
+  onExportJsonBackup,
+  onImportJsonBackup,
   onCompleteSetup,
 }) => {
-  const [step, setStep] = useState<number>(1);
+  const [step, setStep] = useState<number>(initialStep);
 
   // Step 1 (Mandatory): Sender Email, Local Windows Pack & Connect-Once Outlook Connector
   const emailInputRef = useRef<HTMLInputElement>(null);
@@ -122,8 +140,10 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
   const [fbCheckState, setFbCheckState] = useState<'idle' | 'checking' | 'ok' | 'offline'>('idle');
   const [workEmailInput, setWorkEmailInput] = useState<string>(sharedWorkEmail);
   const [isSavingShare, setIsSavingShare] = useState(false);
+  const [confirmDetachWork, setConfirmDetachWork] = useState(false);
   const [shareNotice, setShareNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showCustomFirebase, setShowCustomFirebase] = useState(false);
+  const [copiedRules, setCopiedRules] = useState(false);
   const [customJsonText, setCustomJsonText] = useState('');
   const [customFbForm, setCustomFbForm] = useState<FirebaseRuntimeConfig>({
     projectId: ACTIVE_FIREBASE_INFO.projectId,
@@ -165,20 +185,30 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     }
   }, []);
 
+  const wasOpenRef = useRef<boolean>(false);
+
   useEffect(() => {
-    if (isOpen) {
-      setStep(1);
+    if (isOpen && !wasOpenRef.current) {
+      setStep(initialStep || 1);
       setSelectedYear(currentYear);
       setSelectedQuarter(currentQuarter);
-      setDataChoice(ordersCount === 0 ? 'empty_sheet' : 'keep_current');
-      setEmailInput(outlookSenderEmail);
+      setDataChoice(ordersCount === 0 && !cloudUserEmail ? 'empty_sheet' : 'keep_current');
+      setEmailInput(outlookSenderEmail || cloudUserEmail || '');
       setEmailError(null);
       setPairNotice(null);
       setWorkEmailInput(sharedWorkEmail);
+      setConfirmDetachWork(false);
       setShareNotice(null);
       setIsSaving(false);
       setFbCheckState('idle');
       setFbConfigNotice(null);
+      setCopiedRules(false);
+
+      if (initialExpandFirebase) {
+        setShowCustomFirebase(true);
+      } else {
+        setShowCustomFirebase(false);
+      }
 
       const existingCustom = loadCustomFirebaseConfig();
       if (existingCustom) {
@@ -194,14 +224,27 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       }
 
       void handleCheckOutlookBridge();
+    } else if (isOpen) {
+      if ((ordersCount > 0 || Boolean(cloudUserEmail)) && dataChoice === 'empty_sheet') {
+        setDataChoice('keep_current');
+      }
+      if (!emailInput.trim() && (outlookSenderEmail || cloudUserEmail)) {
+        setEmailInput(outlookSenderEmail || cloudUserEmail || '');
+      }
     }
+    wasOpenRef.current = isOpen;
   }, [
     isOpen,
+    initialStep,
+    initialExpandFirebase,
     currentYear,
     currentQuarter,
     ordersCount,
+    cloudUserEmail,
     outlookSenderEmail,
     sharedWorkEmail,
+    dataChoice,
+    emailInput,
     handleCheckOutlookBridge,
   ]);
 
@@ -253,7 +296,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     onCompleteSetup({
       year: selectedYear,
       quarter: selectedQuarter,
-      dataChoice: ordersCount === 0 ? 'empty_sheet' : 'keep_current',
+      dataChoice: ordersCount === 0 && !cloudUserEmail ? 'empty_sheet' : 'keep_current',
       outlookEmail: trimmedEmail,
       workGoogleEmail: workEmailInput.trim().toLowerCase(),
       postAction: 'none',
@@ -313,7 +356,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
     }
   };
 
-  const handleSaveCustomFirebase = () => {
+  const handleSaveCustomFirebase = async () => {
     setFbConfigNotice(null);
     if (
       !customFbForm.projectId.trim() ||
@@ -327,7 +370,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       });
       return;
     }
-    saveCustomFirebaseConfig({
+    const cfg: FirebaseRuntimeConfig = {
       projectId: customFbForm.projectId.trim(),
       apiKey: customFbForm.apiKey.trim(),
       authDomain: customFbForm.authDomain.trim(),
@@ -335,19 +378,187 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       firestoreDatabaseId: customFbForm.firestoreDatabaseId?.trim() || undefined,
       storageBucket: customFbForm.storageBucket?.trim() || undefined,
       messagingSenderId: customFbForm.messagingSenderId?.trim() || undefined,
-    });
+    };
+    saveCustomFirebaseConfig(cfg);
+    await saveFirebaseConfigToBridge(cfg).catch(() => false);
     window.location.reload();
   };
 
-  const handleResetDefaultFirebase = () => {
+  const handleResetDefaultFirebase = async () => {
     clearCustomFirebaseConfig();
+    await saveFirebaseConfigToBridge(null).catch(() => false);
     window.location.reload();
   };
+
+  const handleCopyFirestoreRules = async () => {
+    try {
+      await navigator.clipboard.writeText(firestoreRulesRaw);
+      setCopiedRules(true);
+      setTimeout(() => setCopiedRules(false), 3000);
+    } catch {
+      setFbConfigNotice({
+        type: 'err',
+        text: 'Copia automatica non riuscita: consenti gli appunti nel browser.',
+      });
+    }
+  };
+
+  const renderCustomFirebasePanel = () => (
+    <div className="mt-3 p-3.5 bg-white rounded-xl border border-slate-200 space-y-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11px] text-slate-600 leading-relaxed flex-1">
+          Apri la tua <strong>Console Firebase</strong> (es. come <strong>{MASTER_ADMIN_EMAIL}</strong> → scegli il tuo progetto, es. <em>Default Gemini Project</em> → Impostazioni progetto → Web app) e incolla qui l&apos;oggetto <code className="font-mono bg-slate-100 px-1 rounded">firebaseConfig</code>.
+        </p>
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <a
+            href={
+              ACTIVE_FIREBASE_INFO.isCustomOverride
+                ? `https://console.firebase.google.com/project/${ACTIVE_FIREBASE_INFO.projectId}/settings/general`
+                : 'https://console.firebase.google.com/'
+            }
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-2.5 py-1.5 text-[11px] font-bold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition"
+          >
+            Apri Console Firebase →
+          </a>
+          <button
+            type="button"
+            onClick={handleCopyFirestoreRules}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition cursor-pointer"
+          >
+            <Copy className="w-3 h-3" />
+            <span>{copiedRules ? 'Regole Copiate!' : 'Copia Regole Firestore'}</span>
+          </button>
+        </div>
+      </div>
+
+      <textarea
+        rows={3}
+        value={customJsonText}
+        onChange={(e) => handleParseFirebaseJson(e.target.value)}
+        placeholder='Incolla qui const firebaseConfig = { apiKey: "...", authDomain: "...", projectId: "...", appId: "..." };'
+        className="w-full px-3 py-2 text-[11px] font-mono border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20"
+      />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <div>
+          <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">
+            Project ID *
+          </label>
+          <input
+            type="text"
+            value={customFbForm.projectId}
+            onChange={(e) =>
+              setCustomFbForm({ ...customFbForm, projectId: e.target.value })
+            }
+            placeholder="es. mio-progetto-pcc"
+            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+          />
+        </div>
+        <div>
+          <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">
+            Firestore Database ID
+          </label>
+          <input
+            type="text"
+            value={customFbForm.firestoreDatabaseId || ''}
+            onChange={(e) =>
+              setCustomFbForm({
+                ...customFbForm,
+                firestoreDatabaseId: e.target.value,
+              })
+            }
+            placeholder="Vuoto = (default)"
+            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+          />
+        </div>
+        <div>
+          <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">
+            API Key *
+          </label>
+          <input
+            type="text"
+            value={customFbForm.apiKey}
+            onChange={(e) =>
+              setCustomFbForm({ ...customFbForm, apiKey: e.target.value })
+            }
+            placeholder="AIzaSy..."
+            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+          />
+        </div>
+        <div>
+          <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">
+            Auth Domain *
+          </label>
+          <input
+            type="text"
+            value={customFbForm.authDomain}
+            onChange={(e) =>
+              setCustomFbForm({ ...customFbForm, authDomain: e.target.value })
+            }
+            placeholder="progetto.firebaseapp.com"
+            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">
+            App ID *
+          </label>
+          <input
+            type="text"
+            value={customFbForm.appId}
+            onChange={(e) =>
+              setCustomFbForm({ ...customFbForm, appId: e.target.value })
+            }
+            placeholder="1:123456789:web:abcdef..."
+            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+          />
+        </div>
+      </div>
+
+      {fbConfigNotice && (
+        <div
+          className={`text-[11px] font-semibold px-3 py-2 rounded-lg border ${
+            fbConfigNotice.type === 'ok'
+              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              : 'bg-rose-50 text-rose-800 border-rose-200'
+          }`}
+        >
+          {fbConfigNotice.text}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        {ACTIVE_FIREBASE_INFO.isCustomOverride ? (
+          <button
+            type="button"
+            onClick={handleResetDefaultFirebase}
+            className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Ripristina Firebase predefinito</span>
+          </button>
+        ) : (
+          <span className="text-[10px] text-slate-500">
+            Salvato anche sul PC locale (dati_gestionale.json).
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={handleSaveCustomFirebase}
+          className="px-3.5 py-1.5 text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition cursor-pointer"
+        >
+          Salva Credenziali Firebase e Ricarica
+        </button>
+      </div>
+    </div>
+  );
 
   const handleAuthorizeWorkEmail = async () => {
     if (!onSaveSharedWorkEmail) return;
     setShareNotice(null);
     const trimmed = workEmailInput.trim().toLowerCase();
+    const activeSignedIn = (cloudUserEmail || '').trim().toLowerCase();
     if (trimmed && !trimmed.includes('@')) {
       setShareNotice({
         type: 'err',
@@ -355,36 +566,62 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
       });
       return;
     }
-    if (trimmed === MASTER_ADMIN_EMAIL.toLowerCase()) {
+    if (trimmed && activeSignedIn && trimmed === activeSignedIn) {
       setShareNotice({
         type: 'err',
-        text: `${MASTER_ADMIN_EMAIL} è già l'account principale proprietario di Firebase.`,
+        text: `"${trimmed}" è già l'account attualmente connesso. Inserisci qui l'altra email Google da associare.`,
       });
       return;
     }
     setIsSavingShare(true);
     try {
       await onSaveSharedWorkEmail(trimmed);
+      setConfirmDetachWork(false);
       if (!trimmed) {
         setShareNotice({
           type: 'ok',
-          text: 'Secondo account rimosso. Solo il tuo account personale accede ora al database.',
+          text: `Email lavoro sganciata dai dati! Solo ${MASTER_ADMIN_EMAIL} accede ora all'archivio Firestore.`,
         });
       } else if (cloudUserEmail && !workspaceContext?.isCollaborator) {
         setShareNotice({
           type: 'ok',
-          text: `Account lavoro "${trimmed}" autorizzato in tempo reale! Quando accedi dall’ufficio con Google usando questa email vedrai gli stessi identici dati.`,
+          text: `Account "${trimmed}" autorizzato in tempo reale! Accedendo con questa email su qualsiasi PC vedrai gli stessi identici dati.`,
         });
       } else {
         setShareNotice({
           type: 'ok',
-          text: `Email lavoro "${trimmed}" salvata. Accedi almeno una volta con "${MASTER_ADMIN_EMAIL}" per attivare il collegamento automatico su Firebase.`,
+          text: `Email "${trimmed}" salvata per la sincronizzazione automatica.`,
         });
       }
     } catch {
       setShareNotice({
         type: 'err',
         text: 'Impossibile aggiornare la condivisione su Firestore. Verifica le regole o la connessione.',
+      });
+    } finally {
+      setIsSavingShare(false);
+    }
+  };
+
+  const handleConfirmDetachWork = async () => {
+    setShareNotice(null);
+    setIsSavingShare(true);
+    try {
+      if (onDetachWorkEmail) {
+        await onDetachWorkEmail();
+      } else if (onSaveSharedWorkEmail) {
+        await onSaveSharedWorkEmail('');
+      }
+      setWorkEmailInput('');
+      setConfirmDetachWork(false);
+      setShareNotice({
+        type: 'ok',
+        text: `Account lavoro sganciato definitivamente! Ora solo ${MASTER_ADMIN_EMAIL} possiede e accede ai dati nell'app.`,
+      });
+    } catch {
+      setShareNotice({
+        type: 'err',
+        text: 'Errore durante lo sgancio su Firestore. Riprova.',
       });
     } finally {
       setIsSavingShare(false);
@@ -505,16 +742,18 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
-          {/* STEP 1: Download Local Pack Immediately OR Configure Email & Outlook Connector */}
+          {/* STEP 1: Quick Multi-PC Google Cloud Sync + Mandatory Email & Outlook Connector */}
           {step === 1 && (
             <div className="space-y-4">
-              {typeof window !== 'undefined' && window.location?.port === '5678' && (
-                <div className="px-3.5 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-semibold">
-                    <Laptop className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>App in esecuzione in locale ({window.location.origin})</span>
-                  </div>
-                  {window.location.hostname === '127.0.0.1' && (
+              {typeof window !== 'undefined' &&
+                window.location?.hostname === '127.0.0.1' && (
+                  <div className="px-3.5 py-2.5 rounded-xl border border-amber-300 bg-amber-50 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <Laptop className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>
+                        Sei su 127.0.0.1: passa a <strong>localhost</strong> per accedere con Google e Firebase.
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
@@ -522,11 +761,125 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                       }}
                       className="px-2.5 py-1 text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
                     >
-                      Passa a http://localhost:5678 (per Drive/Firebase)
+                      Passa a http://localhost:{window.location.port || '5678'}
+                    </button>
+                  </div>
+                )}
+
+              {/* Quick 1-Click Cloud Login + Inline Firebase Credentials Card */}
+              <div
+                className={`p-4 rounded-xl border space-y-3 ${
+                  cloudUserEmail
+                    ? 'bg-emerald-50/70 border-emerald-200'
+                    : 'bg-indigo-50/70 border-indigo-200'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Cloud
+                        className={`w-4 h-4 ${
+                          cloudUserEmail ? 'text-emerald-600' : 'text-indigo-600'
+                        }`}
+                      />
+                      <span>
+                        {cloudUserEmail
+                          ? `Database Cloud sincronizzato (${cloudUserEmail})`
+                          : 'Accesso Iniziale: Collega Cloud Firebase (Casa / Ufficio)'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      {cloudUserEmail
+                        ? `Sincronia automatica attiva su ${ordersCount} ordini, ${templates.length} modelli e ${rules.length} regole tra ${MASTER_ADMIN_EMAIL} e ${DEFAULT_COLLABORATOR_EMAIL}.`
+                        : ACTIVE_FIREBASE_INFO.isCustomOverride
+                        ? `Progetto Firebase personale collegato (${ACTIVE_FIREBASE_INFO.projectId}). Accedi con ${MASTER_ADMIN_EMAIL} oppure ${DEFAULT_COLLABORATOR_EMAIL}.`
+                        : typeof window !== 'undefined' &&
+                          (window.location?.hostname === 'localhost' ||
+                            window.location?.hostname === '127.0.0.1')
+                        ? `Modalità locale su PC (${window.location.hostname}): per il login Google diretto a 1 clic senza parametri (casa/ufficio), attiva "Share" su Google AI Studio e usa l'App Web Cloud mentre lasci aperto questo connettore Outlook.`
+                        : `Accedi con ${MASTER_ADMIN_EMAIL} oppure ${DEFAULT_COLLABORATOR_EMAIL}: il programma scarica e allinea in automatico tutti i dati su questo computer.`}
+                    </p>
+                  </div>
+
+                  {cloudUserEmail ? (
+                    isEmailValid ? (
+                      <button
+                        type="button"
+                        onClick={handleWorkLocallyNow}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition shadow-xs cursor-pointer shrink-0"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Entra subito nel Gestionale</span>
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 text-[11px] font-bold shrink-0">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Cloud Attivo</span>
+                      </span>
+                    )
+                  ) : typeof window !== 'undefined' &&
+                    (window.location?.hostname === 'localhost' ||
+                      window.location?.hostname === '127.0.0.1') &&
+                    !ACTIVE_FIREBASE_INFO.isCustomOverride ? (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <a
+                        href={getPreferredCloudAppUrl()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition shadow-xs"
+                      >
+                        <Cloud className="w-4 h-4" />
+                        <span>Apri App Web Cloud</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => onCloudSignIn()}
+                        disabled={cloudStatus === 'connecting'}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-800 bg-white hover:bg-indigo-100 border border-indigo-200 rounded-lg transition cursor-pointer disabled:opacity-60"
+                      >
+                        <span>{cloudStatus === 'connecting' ? 'Accesso...' : 'Riprova qui'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onCloudSignIn()}
+                      disabled={cloudStatus === 'connecting'}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition shadow-xs cursor-pointer disabled:opacity-60 shrink-0"
+                    >
+                      <Cloud className="w-4 h-4" />
+                      <span>
+                        {cloudStatus === 'connecting' ? 'Accesso...' : 'Accedi con Google'}
+                      </span>
                     </button>
                   )}
                 </div>
-              )}
+
+                {!cloudUserEmail && (
+                  <div className="pt-2 border-t border-indigo-200/70">
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomFirebase((v) => !v)}
+                      className="flex items-center justify-between w-full text-left text-[11px] font-semibold text-slate-600 hover:text-indigo-800 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>
+                          {ACTIVE_FIREBASE_INFO.isCustomOverride
+                            ? `Progetto Firebase personale collegato (${ACTIVE_FIREBASE_INFO.projectId}) — modifica`
+                            : 'Opzionale (avanzato): inserisci parametri Firebase manualmente'}
+                        </span>
+                      </span>
+                      {showCustomFirebase ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </button>
+                    {showCustomFirebase && renderCustomFirebasePanel()}
+                  </div>
+                )}
+              </div>
 
               <div>
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -745,9 +1098,9 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-                  <div className="bg-white px-3 py-2 rounded-lg border border-slate-200/90">
+                  <div className="bg-white px-3 py-2 rounded-lg border border-emerald-200">
                     <span className="text-slate-400 font-semibold uppercase text-[10px] block">
-                      Proprietario Principale
+                      Proprietario Principale (Owner)
                     </span>
                     <span className="font-mono font-bold text-emerald-700 break-all">
                       {MASTER_ADMIN_EMAIL}
@@ -755,19 +1108,48 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   </div>
                   <div className="bg-white px-3 py-2 rounded-lg border border-slate-200/90">
                     <span className="text-slate-400 font-semibold uppercase text-[10px] block">
-                      Firebase Project ID
+                      Account Lavoro Associato
+                    </span>
+                    <span className="font-mono font-bold text-indigo-700 break-all">
+                      {sharedWorkEmail ? `${sharedWorkEmail} (Revocabile)` : 'Nessuno / Sganciato'}
+                    </span>
+                  </div>
+                  <div className="bg-white px-3 py-2 rounded-lg border border-slate-200/90">
+                    <span className="text-slate-400 font-semibold uppercase text-[10px] block">
+                      Progetto Firebase Attivo
                     </span>
                     <span className="font-mono font-bold text-slate-800 break-all">
                       {ACTIVE_FIREBASE_INFO.projectId}
                     </span>
                   </div>
-                  <div className="bg-white px-3 py-2 rounded-lg border border-slate-200/90">
-                    <span className="text-slate-400 font-semibold uppercase text-[10px] block">
-                      Firestore Database ID
-                    </span>
-                    <span className="font-mono font-bold text-slate-800 break-all">
-                      {ACTIVE_FIREBASE_INFO.firestoreDatabaseId}
-                    </span>
+                </div>
+
+                <div className="p-2.5 rounded-lg bg-white/90 border border-amber-200 text-[11px] text-slate-700 leading-relaxed space-y-1">
+                  <div>
+                    <strong>Controllo Completo sotto {MASTER_ADMIN_EMAIL}:</strong>{' '}
+                    tutti i dati (ordini, modelli, regole e log) appartengono all&apos;archivio di{' '}
+                    <strong>{MASTER_ADMIN_EMAIL}</strong>. L&apos;indirizzo{' '}
+                    <code className="font-mono text-slate-900">{DEFAULT_COLLABORATOR_EMAIL}</code> opera
+                    solo come collaboratore revocabile finché resta collegato.
+                  </div>
+                  <div>
+                    Se in futuro cambierai lavoro: 1) clicca{' '}
+                    <strong>&quot;Sgancia Email Lavoro dai Dati&quot;</strong> qui sotto mentre sei
+                    connesso come <strong>{MASTER_ADMIN_EMAIL}</strong>; 2) rimuovi{' '}
+                    <code className="font-mono text-slate-900">{DEFAULT_COLLABORATOR_EMAIL}</code> da{' '}
+                    <a
+                      href={
+                        ACTIVE_FIREBASE_INFO.isCustomOverride
+                          ? `https://console.firebase.google.com/project/${ACTIVE_FIREBASE_INFO.projectId}/settings/iam`
+                          : 'https://console.firebase.google.com/'
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-700 font-semibold underline"
+                    >
+                      Firebase Console → Utenti e autorizzazioni
+                    </a>
+                    .
                   </div>
                 </div>
 
@@ -797,15 +1179,15 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     <div className="text-slate-600 mt-0.5">
                       {cloudUserEmail
                         ? workspaceContext?.isCollaborator
-                          ? `Connesso come ${cloudUserEmail} (Archivio condiviso con ${workspaceContext.ownerEmail}).`
-                          : `Connesso come ${cloudUserEmail} — sincronizzazione attiva.`
-                        : `Accedi con ${MASTER_ADMIN_EMAIL} (Casa) oppure con la tua email lavoro autorizzata (Ufficio).`}
+                          ? `Connesso come ${cloudUserEmail} (Collaboratore su archivio principale di ${workspaceContext.ownerEmail}).`
+                          : `Connesso come ${cloudUserEmail} (Proprietario Principale — sincronizzazione attiva).`
+                        : `Accedi con ${MASTER_ADMIN_EMAIL} (principale) oppure ${DEFAULT_COLLABORATOR_EMAIL} (ufficio).`}
                     </div>
                   </div>
                   {cloudUserEmail ? (
                     <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-100 text-emerald-900 text-xs font-bold shrink-0">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>{workspaceContext?.isCollaborator ? 'Condiviso Attivo' : 'Sincronizzato'}</span>
+                      <span>{workspaceContext?.isCollaborator ? 'Collaboratore' : 'Principale Attivo'}</span>
                     </span>
                   ) : (
                     <button
@@ -822,22 +1204,60 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                   )}
                 </div>
 
-                {/* Dual-Account Sharing */}
+                {/* Dual-Account Sharing & 1-Click Detach */}
                 {!workspaceContext?.isCollaborator && (
-                  <div className="pt-3 border-t border-amber-200/70 space-y-2">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                      <Users className="w-3.5 h-3.5 text-indigo-600" />
-                      <span>Secondo Account Google (Lavoro) sugli stessi identici dati</span>
+                  <div className="pt-3 border-t border-amber-200/70 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                        <Users className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Account Lavoro Collaboratore (Revocabile in qualsiasi momento)</span>
+                      </div>
+                      {sharedWorkEmail && !confirmDetachWork && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDetachWork(true)}
+                          className="px-2.5 py-1 text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition cursor-pointer"
+                        >
+                          Sgancia Email Lavoro dai Dati
+                        </button>
+                      )}
                     </div>
                     <p className="text-[11px] text-slate-600 leading-relaxed">
-                      Inserisci la tua <strong>email Google di lavoro</strong> usata in ufficio: entrambi gli account leggeranno e scriveranno sullo <strong>stesso identico archivio Firebase</strong>.
+                      L&apos;email inserita qui può leggere e lavorare sui dati di{' '}
+                      <strong>{MASTER_ADMIN_EMAIL}</strong> dall&apos;ufficio. Puoi sganciarla con 1 clic in qualsiasi momento.
                     </p>
+
+                    {confirmDetachWork && (
+                      <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-300 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold text-rose-950">
+                          Confermi lo sgancio definitivo di &quot;{sharedWorkEmail}&quot; dai dati di {MASTER_ADMIN_EMAIL}?
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isSavingShare}
+                            onClick={handleConfirmDetachWork}
+                            className="px-3 py-1 bg-rose-700 hover:bg-rose-800 text-white font-bold rounded-md cursor-pointer disabled:opacity-60"
+                          >
+                            {isSavingShare ? 'Sgancio...' : 'Sì, Sgancia Ora'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDetachWork(false)}
+                            className="px-2.5 py-1 bg-white text-slate-700 border border-slate-300 font-semibold rounded-md cursor-pointer"
+                          >
+                            Annulla
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex flex-col sm:flex-row gap-2">
                       <input
                         type="email"
                         value={workEmailInput}
                         onChange={(e) => setWorkEmailInput(e.target.value)}
-                        placeholder="es. tuo.nome@azienda.it (lascia vuoto se non serve)"
+                        placeholder="es. tuo.nome@azienda.it (vuoto = solo account principale)"
                         className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-mono focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                       />
                       <button
@@ -846,7 +1266,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                         disabled={isSavingShare}
                         className="px-3.5 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition cursor-pointer disabled:opacity-60 shrink-0"
                       >
-                        {isSavingShare ? 'Salvataggio...' : 'Autorizza Account Lavoro'}
+                        {isSavingShare ? 'Salvataggio...' : 'Salva / Autorizza Lavoro'}
                       </button>
                     </div>
                     {shareNotice && (
@@ -870,7 +1290,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     onClick={() => setShowCustomFirebase((v) => !v)}
                     className="flex items-center justify-between w-full text-left text-[11px] font-bold text-slate-700 hover:text-blue-700 cursor-pointer"
                   >
-                    <span>Usa un progetto Firebase personalizzato (opzionale / avanzato)</span>
+                    <span>Usa un progetto Firebase personalizzato (credenziali del tuo account)</span>
                     {showCustomFirebase ? (
                       <ChevronUp className="w-4 h-4" />
                     ) : (
@@ -878,129 +1298,7 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
                     )}
                   </button>
 
-                  {showCustomFirebase && (
-                    <div className="mt-3 p-3.5 bg-white rounded-xl border border-slate-200 space-y-3">
-                      <p className="text-[11px] text-slate-500">
-                        Incolla qui l&apos;oggetto <code className="font-mono bg-slate-100 px-1 rounded">firebaseConfig</code> dalla Console Firebase oppure compila i campi manualmente.
-                      </p>
-                      <textarea
-                        rows={3}
-                        value={customJsonText}
-                        onChange={(e) => handleParseFirebaseJson(e.target.value)}
-                        placeholder='Incolla JSON o oggetto JS { apiKey: "...", authDomain: "...", projectId: "...", appId: "...", firestoreDatabaseId: "..." }'
-                        className="w-full px-3 py-2 text-[11px] font-mono border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500/20"
-                      />
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                        <div>
-                          <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">
-                            Project ID *
-                          </label>
-                          <input
-                            type="text"
-                            value={customFbForm.projectId}
-                            onChange={(e) =>
-                              setCustomFbForm({ ...customFbForm, projectId: e.target.value })
-                            }
-                            placeholder="es. mio-progetto-pcc"
-                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">
-                            Firestore Database ID
-                          </label>
-                          <input
-                            type="text"
-                            value={customFbForm.firestoreDatabaseId || ''}
-                            onChange={(e) =>
-                              setCustomFbForm({
-                                ...customFbForm,
-                                firestoreDatabaseId: e.target.value,
-                              })
-                            }
-                            placeholder="Vuoto = (default)"
-                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">
-                            API Key *
-                          </label>
-                          <input
-                            type="text"
-                            value={customFbForm.apiKey}
-                            onChange={(e) =>
-                              setCustomFbForm({ ...customFbForm, apiKey: e.target.value })
-                            }
-                            placeholder="AIzaSy..."
-                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">
-                            Auth Domain *
-                          </label>
-                          <input
-                            type="text"
-                            value={customFbForm.authDomain}
-                            onChange={(e) =>
-                              setCustomFbForm({ ...customFbForm, authDomain: e.target.value })
-                            }
-                            placeholder="progetto.firebaseapp.com"
-                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
-                          />
-                        </div>
-                        <div className="sm:col-span-2">
-                          <label className="text-[10px] font-bold text-slate-500 uppercase block mb-0.5">
-                            App ID *
-                          </label>
-                          <input
-                            type="text"
-                            value={customFbForm.appId}
-                            onChange={(e) =>
-                              setCustomFbForm({ ...customFbForm, appId: e.target.value })
-                            }
-                            placeholder="1:123456789:web:abcdef..."
-                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
-                          />
-                        </div>
-                      </div>
-
-                      {fbConfigNotice && (
-                        <div
-                          className={`text-[11px] font-semibold px-3 py-2 rounded-lg border ${
-                            fbConfigNotice.type === 'ok'
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : 'bg-rose-50 text-rose-800 border-rose-200'
-                          }`}
-                        >
-                          {fbConfigNotice.text}
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        {ACTIVE_FIREBASE_INFO.isCustomOverride ? (
-                          <button
-                            type="button"
-                            onClick={handleResetDefaultFirebase}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>Ripristina Firebase predefinito</span>
-                          </button>
-                        ) : (
-                          <span />
-                        )}
-                        <button
-                          type="button"
-                          onClick={handleSaveCustomFirebase}
-                          className="px-3.5 py-1.5 text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition cursor-pointer"
-                        >
-                          Salva e Ricarica App
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  {showCustomFirebase && renderCustomFirebasePanel()}
                 </div>
               </div>
             </div>
@@ -1129,7 +1427,50 @@ export const SetupWizardModal: React.FC<SetupWizardModalProps> = ({
               </div>
 
               {/* Initial Data Choice */}
-              <div className="space-y-2">
+              <div className="space-y-4">
+                {/* Firebase to Firebase Migration / JSON Backup & Restore */}
+                <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/50 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                      <Database className="w-4 h-4 text-indigo-600" />
+                      <span>Migrazione Firebase / Backup Completo (Ordini, Modelli e Regole)</span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Per spostare tutti i dati (inclusi modelli email, regole e log) da un progetto Firebase all&apos;altro: 1) Esporta il backup JSON dal vecchio progetto; 2) Collega il nuovo progetto Firebase; 3) Importa qui il file JSON.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {onExportJsonBackup && (
+                      <button
+                        type="button"
+                        onClick={onExportJsonBackup}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition shadow-xs cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Esporta Backup Completo (.JSON)</span>
+                      </button>
+                    )}
+                    {onImportJsonBackup && (
+                      <label className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-indigo-900 bg-white hover:bg-indigo-50 border border-indigo-300 rounded-lg transition shadow-xs cursor-pointer">
+                        <FolderSync className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Importa Backup Completo (.JSON)</span>
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              onImportJsonBackup(f);
+                              e.target.value = '';
+                            }
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+
                 <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
                   <Database className="w-4 h-4 text-indigo-600" />
                   <span>Dati Ordini Iniziali ({ordersCount} attualmente presenti)</span>

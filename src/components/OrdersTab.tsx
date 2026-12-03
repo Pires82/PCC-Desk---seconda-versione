@@ -1260,8 +1260,10 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Pinned Top Controls (Period, Filter Counters, Search & Actions) */}
+      <div className="lg:sticky lg:top-[106px] z-20 bg-slate-50/95 backdrop-blur-sm pb-2 pt-0.5 -mx-1 px-1 space-y-2.5 border-b border-slate-200/70">
       {/* Year & Quarter Selector Strip - Fluent Windows 11 Design */}
-      <div className="bg-white/95 backdrop-blur-md p-4 rounded-xl border border-slate-200/90 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-white/95 backdrop-blur-md p-3 rounded-xl border border-slate-200/90 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         {/* Period controls */}
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2 flex-wrap">
@@ -1406,7 +1408,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       </div>
 
       {/* Interactive Filter Counters ("Enti foglio", "Lavorabili", "Mat. Mancante", "Completati", ecc.) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2">
         {/* 1. Enti foglio (Tutti) */}
         <button
           type="button"
@@ -1584,7 +1586,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       </div>
 
       {/* Action Bar + 1-Click Saved Filter Presets */}
-      <div className="bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-2xs space-y-2.5">
+      <div className="bg-white p-2.5 rounded-xl border border-slate-200/90 shadow-2xs space-y-2">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           {/* Search + Active Column Filter Reset */}
           <div className="flex items-center gap-2 flex-1 flex-wrap">
@@ -1768,6 +1770,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
             </button>
           </div>
         )}
+      </div>
       </div>
 
       {/* Main Full Gestionale Table - Windows 11 Modern Table Styling */}
@@ -2002,23 +2005,9 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                         />
                       </td>
 
-                      {/* 0. Stato (✓ Verde, L Lavorazione, W Blu, ✕ Rosso) */}
+                      {/* 0. Stato (L Lavorazione, ✓ Verde, W Blu, ✕ Rosso) */}
                       <td className="py-2.5 px-3 align-top whitespace-nowrap">
                         <div className="flex items-center justify-center gap-1">
-                          {/* Complete Checkmark (Verde ✓) */}
-                          <button
-                            type="button"
-                            onClick={() => handleSetRowState(order, 'Completato')}
-                            className={`p-1 rounded-md transition font-bold cursor-pointer ${
-                              rowState === 'Completato'
-                                ? 'bg-emerald-600 text-white shadow-xs'
-                                : 'text-slate-400 hover:text-emerald-700 hover:bg-emerald-100'
-                            }`}
-                            title="Segna ordine come COMPLETATO (evidenzia tutta la riga in verde)"
-                          >
-                            <Check className="w-4 h-4 stroke-[2.5]" />
-                          </button>
-
                           {/* In lavorazione (L - Ente verde) */}
                           <button
                             type="button"
@@ -2031,6 +2020,20 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                             title="Segna ordine IN LAVORAZIONE (L - evidenzia la sola cella Ente/Servizi in verde)"
                           >
                             L
+                          </button>
+
+                          {/* Complete Checkmark (Verde ✓) */}
+                          <button
+                            type="button"
+                            onClick={() => handleSetRowState(order, 'Completato')}
+                            className={`p-1 rounded-md transition font-bold cursor-pointer ${
+                              rowState === 'Completato'
+                                ? 'bg-emerald-600 text-white shadow-xs'
+                                : 'text-slate-400 hover:text-emerald-700 hover:bg-emerald-100'
+                            }`}
+                            title="Segna ordine come COMPLETATO (evidenzia tutta la riga in verde)"
+                          >
+                            <Check className="w-4 h-4 stroke-[2.5]" />
                           </button>
 
                           {/* In attesa ordine (Blu W) */}
@@ -3247,22 +3250,48 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                               </button>
                             </div>
                           </div>
-                        ) : order.dataOraAttivazione ? (
+                        ) : order.dataOraAttivazione ||
+                          order.attivazioniServizi?.allineamento ||
+                          order.attivazioniServizi?.scadenze ||
+                          order.attivazioniServizi?.altro ? (
                           <div className="space-y-1">
-                            <div className="font-mono text-slate-900 font-bold text-[11px] bg-blue-50/80 px-2 py-1 rounded border border-blue-200 flex items-center justify-between gap-1">
-                              <span>{order.dataOraAttivazione}</span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingDateTarget({ orderId: order.id, field: 'dataOraAttivazione' });
-                                  setEditDateValue(order.dataOraAttivazione || '');
-                                }}
-                                title="Modifica data/ora attivazione"
-                                className="text-slate-400 hover:text-blue-700 cursor-pointer"
-                              >
-                                <Edit2 className="w-2.5 h-2.5" />
-                              </button>
-                            </div>
+                            {order.dataOraAttivazione && (
+                              <div className="font-mono text-slate-900 font-bold text-[11px] bg-blue-50/80 px-2 py-1 rounded border border-blue-200 flex items-center justify-between gap-1">
+                                <span>{order.dataOraAttivazione}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingDateTarget({ orderId: order.id, field: 'dataOraAttivazione' });
+                                    setEditDateValue(order.dataOraAttivazione || '');
+                                  }}
+                                  title="Modifica data/ora attivazione"
+                                  className="text-slate-400 hover:text-blue-700 cursor-pointer"
+                                >
+                                  <Edit2 className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
+                            )}
+                            {(order.attivazioniServizi?.allineamento ||
+                              order.attivazioniServizi?.scadenze ||
+                              order.attivazioniServizi?.altro) && (
+                              <div className="flex flex-col gap-0.5 text-[9.5px] font-mono">
+                                {order.attivazioniServizi?.allineamento && (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-900 border border-sky-200">
+                                    Allin: {order.attivazioniServizi.allineamento}
+                                  </span>
+                                )}
+                                {order.attivazioniServizi?.scadenze && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200">
+                                    Scad: {order.attivazioniServizi.scadenze}
+                                  </span>
+                                )}
+                                {order.attivazioniServizi?.altro && (
+                                  <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-900 border border-teal-200">
+                                    Altro: {order.attivazioniServizi.altro}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                             {waitDays !== null &&
                               waitDays >= 7 &&
                               isMaterialeMancante(order.materiale) &&
@@ -3356,32 +3385,50 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                               </button>
                             </div>
                           </div>
-                        ) : order.dataOraReport ? (
+                        ) : order.dataOraReport ||
+                          order.reportServizi?.allineamento ||
+                          order.reportServizi?.scadenze ? (
                           <div className="space-y-1">
-                            <div className="font-mono text-slate-900 font-bold text-[11px] bg-slate-100 px-2 py-0.5 rounded border border-slate-300 flex items-center justify-between gap-1">
-                              <span>{order.dataOraReport}</span>
-                              <div className="flex items-center gap-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleSetReportNow(order)}
-                                  title="Aggiorna ad adesso"
-                                  className="text-slate-400 hover:text-blue-700 cursor-pointer"
-                                >
-                                  <Clock className="w-3 h-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingDateTarget({ orderId: order.id, field: 'dataOraReport' });
-                                    setEditDateValue(order.dataOraReport || '');
-                                  }}
-                                  title="Modifica data/ora report"
-                                  className="text-slate-400 hover:text-blue-700 cursor-pointer"
-                                >
-                                  <Edit2 className="w-2.5 h-2.5" />
-                                </button>
+                            {order.dataOraReport && (
+                              <div className="font-mono text-slate-900 font-bold text-[11px] bg-slate-100 px-2 py-0.5 rounded border border-slate-300 flex items-center justify-between gap-1">
+                                <span>{order.dataOraReport}</span>
+                                <div className="flex items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetReportNow(order)}
+                                    title="Aggiorna ad adesso"
+                                    className="text-slate-400 hover:text-blue-700 cursor-pointer"
+                                  >
+                                    <Clock className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingDateTarget({ orderId: order.id, field: 'dataOraReport' });
+                                      setEditDateValue(order.dataOraReport || '');
+                                    }}
+                                    title="Modifica data/ora report"
+                                    className="text-slate-400 hover:text-blue-700 cursor-pointer"
+                                  >
+                                    <Edit2 className="w-2.5 h-2.5" />
+                                  </button>
+                                </div>
                               </div>
-                            </div>
+                            )}
+                            {(order.reportServizi?.allineamento || order.reportServizi?.scadenze) && (
+                              <div className="flex flex-col gap-0.5 text-[9.5px] font-mono">
+                                {order.reportServizi?.allineamento && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200">
+                                    Rep. Allin: {order.reportServizi.allineamento}
+                                  </span>
+                                )}
+                                {order.reportServizi?.scadenze && (
+                                  <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-900 border border-purple-200">
+                                    Rep. Scad: {order.reportServizi.scadenze}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <div className="flex items-center gap-1.5">

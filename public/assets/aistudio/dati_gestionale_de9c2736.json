@@ -1,0 +1,272 @@
+{
+  "orders": [],
+  "templates": [],
+  "rules": [],
+  "placeholders": [
+    {
+      "id": "PH-1",
+      "tag": "{{nome_comune}}",
+      "label": "Nome Ente (senza Comune di)",
+      "example": "Desio",
+      "group": "Ente",
+      "sourceField": "nomeComune"
+    },
+    {
+      "id": "PH-2",
+      "tag": "{{data_situazione}}",
+      "label": "Data Situazione / Fotografia Trimestre (es. 31/03/2027)",
+      "example": "31/03/2027",
+      "group": "Periodo",
+      "sourceField": "dataSituazione"
+    },
+    {
+      "id": "PH-3",
+      "tag": "{{data_fotografia}}",
+      "label": "Data Fotografia (alias di data_situazione)",
+      "example": "31/03/2027",
+      "group": "Periodo",
+      "sourceField": "dataSituazione"
+    },
+    {
+      "id": "PH-23",
+      "tag": "{{data_non_pagate}}",
+      "label": "Data Richiesta Non Pagate (es. 30/06/2027)",
+      "example": "30/06/2027",
+      "group": "Periodo",
+      "sourceField": "dataNonPagate"
+    },
+    {
+      "id": "PH-24",
+      "tag": "{{data_003_da}}",
+      "label": "Data INIZIO Pagamenti 003 (Smart: 01/01, trimestre o 01/01/2019)",
+      "example": "01/01/2019",
+      "group": "Periodo",
+      "sourceField": "data003Da"
+    },
+    {
+      "id": "PH-25",
+      "tag": "{{data_003_a}}",
+      "label": "Data FINE Pagamenti 003 (es. 30/09/2027)",
+      "example": "30/09/2027",
+      "group": "Periodo",
+      "sourceField": "data003A"
+    },
+    {
+      "id": "PH-26",
+      "tag": "{{periodo_003}}",
+      "label": "Intervallo Completo Pagamenti 003",
+      "example": "dal 01/01/2019 al 30/09/2027",
+      "group": "Periodo",
+      "sourceField": "periodo003"
+    },
+    {
+      "id": "PH-27",
+      "tag": "{{richiesta_materiale_avvio}}",
+      "label": "Elenco Dinamico Avvio (Password sempre + Non pagate + 003 con date)",
+      "example": "- Password...\n- Non pagate al 30/06/2027\n- Flusso 003 dal 01/01/2027 al 30/06/2027",
+      "group": "Materiale",
+      "sourceField": "richiestaMaterialeAvvio"
+    },
+    {
+      "id": "PH-28",
+      "tag": "{{richiesta_materiale_mancante}}",
+      "label": "Elenco Dinamico Mancanti (Solo voci \"No\" con date esatte)",
+      "example": "- Flusso 003 dal 01/01/2019 al 30/09/2027",
+      "group": "Materiale",
+      "sourceField": "richiestaMaterialeMancante"
+    },
+    {
+      "id": "PH-29",
+      "tag": "{{anni_arretrati}}",
+      "label": "Anni Arretrati Rilevati",
+      "example": "2015 - 2026",
+      "group": "Periodo",
+      "sourceField": "anniArretrati"
+    },
+    {
+      "id": "PH-30",
+      "tag": "{{nota_arretrati_pre_2019}}",
+      "label": "Nota Automatica Esenzione Pagamenti Pre-2019",
+      "example": "Per le fatture precedenti al 2019 non sono richiesti i dati di pagamento sullo 003.",
+      "group": "Periodo",
+      "sourceField": "notaArretratiPre2019"
+    },
+    {
+      "id": "PH-4",
+      "tag": "{{anni_allineare}}",
+      "label": "Anni da Allineare",
+      "example": "2026 - 2028",
+      "group": "Ente",
+      "sourceField": "anniAllineare"
+    },
+    {
+      "id": "PH-5",
+      "tag": "{{anni_scadenze}}",
+      "label": "Anni Correzione Scadenze",
+      "example": "2026 - 2028",
+      "group": "Ente",
+      "sourceField": "anniScadenze"
+    },
+    {
+      "id": "PH-6",
+      "tag": "{{gestionale}}",
+      "label": "Gestionale dell'Ente",
+      "example": "Maggioli",
+      "group": "Ente",
+      "sourceField": "gestionale"
+    },
+    {
+      "id": "PH-7",
+      "tag": "{{trimestre}}",
+      "label": "Trimestre di Lavorazione con Data",
+      "example": "1° Trimestre (al 31/03)",
+      "group": "Periodo",
+      "sourceField": "trimestre"
+    },
+    {
+      "id": "PH-8",
+      "tag": "{{anno_competenza}}",
+      "label": "Anno Competenza Esercizio",
+      "example": "2027",
+      "group": "Periodo",
+      "sourceField": "annoCompetenza"
+    },
+    {
+      "id": "PH-9",
+      "tag": "{{nome_utente}}",
+      "label": "Nome Utente (Username)",
+      "example": "desio_tributi",
+      "group": "Accesso",
+      "sourceField": "nomeUtente"
+    },
+    {
+      "id": "PH-10",
+      "tag": "{{password}}",
+      "label": "Password / Info Credenziali",
+      "example": "Omnia#2026!Desio",
+      "group": "Accesso",
+      "sourceField": "password"
+    },
+    {
+      "id": "PH-11",
+      "tag": "{{tipo_credenziali}}",
+      "label": "Tipo Credenziale (SPID o MEF)",
+      "example": "SPID (Poste Italiane)",
+      "group": "Accesso",
+      "sourceField": "tipoCredenziali"
+    },
+    {
+      "id": "PH-12",
+      "tag": "{{referente}}",
+      "label": "Nome Referente Principale",
+      "example": "Dott. Roberto Mariani",
+      "group": "Referenti",
+      "sourceField": "referente"
+    },
+    {
+      "id": "PH-13",
+      "tag": "{{referenti}}",
+      "label": "Tutti i Referenti (solo nomi)",
+      "example": "Dott. Roberto Mariani, Dott.ssa Silvia Sala",
+      "group": "Referenti",
+      "sourceField": "referenti"
+    },
+    {
+      "id": "PH-14",
+      "tag": "{{email}}",
+      "label": "Email Principale",
+      "example": "ufficio.entrate@comune.ente.it",
+      "group": "Contatti",
+      "sourceField": "email"
+    },
+    {
+      "id": "PH-15",
+      "tag": "{{emails}}",
+      "label": "Tutte le Email dei Contatti",
+      "example": "ufficio.entrate@comune.ente.it, tributi@comune.ente.it",
+      "group": "Contatti",
+      "sourceField": "emails"
+    },
+    {
+      "id": "PH-16",
+      "tag": "{{telefono}}",
+      "label": "Telefono Principale (con referente)",
+      "example": "0362 3921 (Centralino)",
+      "group": "Contatti",
+      "sourceField": "telefono"
+    },
+    {
+      "id": "PH-17",
+      "tag": "{{telefoni}}",
+      "label": "Tutti i Telefoni con Intestatari",
+      "example": "0362 3921 (Centralino), 335 1234567 (Mariani)",
+      "group": "Contatti",
+      "sourceField": "telefoni"
+    },
+    {
+      "id": "PH-18",
+      "tag": "{{materiale_inviato}}",
+      "label": "Stato Completo 4 Voci Materiale",
+      "example": "Non pagate: Sì | 003: Fare senza | Password: No | Export: In elaborazione 13/11/2026",
+      "group": "Materiale",
+      "sourceField": "materialeInviato"
+    },
+    {
+      "id": "PH-19",
+      "tag": "{{materiale_mancante_elenco}}",
+      "label": "Elenco Documenti Mancanti (con date calcolate)",
+      "example": "Non pagate al 30/06/2027, Flusso 003 (pagamenti dal 01/01/2027 al 30/06/2027)",
+      "group": "Materiale",
+      "sourceField": "materialeMancanteElenco"
+    },
+    {
+      "id": "PH-20",
+      "tag": "{{data_ora_attivazione}}",
+      "label": "Data e Ora Mail Attivazione",
+      "example": "24/10/2026 10:30",
+      "group": "Avanzamento",
+      "sourceField": "dataOraAttivazione"
+    },
+    {
+      "id": "PH-21",
+      "tag": "{{data_odierna}}",
+      "label": "Data Odierna",
+      "example": "30/10/2026",
+      "group": "Avanzamento",
+      "sourceField": "dataOdierna"
+    },
+    {
+      "id": "PH-22",
+      "tag": "{{note}}",
+      "label": "Note Pratica",
+      "example": "Note operative",
+      "group": "Note",
+      "sourceField": "note"
+    },
+    {
+      "id": "PH-56",
+      "tag": "{{anno_corrente}}",
+      "label": "Anno Corrente di Calendario (es. 2026)",
+      "example": "2026",
+      "group": "Periodo",
+      "sourceField": "annoCorrente"
+    }
+  ],
+  "activeYear": 2026,
+  "activeQuarter": "T1_APRILE",
+  "webAppUrl": "http://localhost:5678/",
+  "outlookPaired": false,
+  "outlookSenderEmail": "andrea.piredda@progettoomnia.it",
+  "autoStartWindows": true,
+  "testMode": false,
+  "testRecipientEmail": "andrea.piredda@progettoomnia.it",
+  "securityConfig": {
+    "adminEmail": "birredda@gmail.com",
+    "accessPasswordEnabled": true,
+    "accessPasswordHash": "faab9d6866230d5a37f24f14cee9f304d5625a3cae59727d20470449e004bec0",
+    "passepartoutHash": "f85b604773c301fc5e6f8ff454b3d518507a31068b987894025cc5ec0482f445",
+    "isLocked": false,
+    "updatedBy": "birredda@gmail.com [v2]"
+  },
+  "dispatchedKeys": []
+}

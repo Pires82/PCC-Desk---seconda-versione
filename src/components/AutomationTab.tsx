@@ -16,6 +16,8 @@ import {
   evaluateRuleForOrder,
   renderEmail,
   buildQueueItemsForRules,
+  isAvvioCategory,
+  isReportCategory,
 } from '../utils/emailRenderer';
 import {
   checkOutlookBridgeHealth,
@@ -63,6 +65,15 @@ interface AutomationTabProps {
   onUpdateRule: (rule: AutomationRule) => void;
   onDeleteRule: (ruleId: string) => void;
   onUpdateOrder?: (order: Order) => void;
+  onPostSendOrderUpdate?: (
+    orderId: string,
+    opts: {
+      template?: EmailTemplate;
+      sequenzaStep?: number;
+      ruleCondition?: string;
+      timestamp?: string;
+    }
+  ) => void;
   onRolloverRules: (
     rolledRules: AutomationRule[],
     mode: 'create_copies' | 'update_in_place',
@@ -91,6 +102,7 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
   onUpdateRule,
   onDeleteRule,
   onUpdateOrder,
+  onPostSendOrderUpdate,
   onRolloverRules,
   onOpenNewRuleModal,
   onEditRule,
@@ -196,7 +208,7 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
     return () => clearInterval(interval);
   }, [onScanRules, effectiveAutoScheduler, scanRulesIntoQueue]);
 
-  // Stamp activation / reminder progress on Order after dispatch
+  // Stamp activation / report / reminder progress on Order after dispatch
   const applyOrderPostSendUpdate = (item: QueuedEmail) => {
     const rule = rules.find((r) => r.id === item.regolaId);
     if (rule) {
@@ -206,28 +218,46 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
       });
     }
 
+    const template = templates.find((t) => t.id === item.templateId);
+    const now = new Date();
+    const dStr = now.toLocaleDateString('it-IT');
+    const tStr = now.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    const timestamp = `${dStr} ${tStr}`;
+
+    if (onPostSendOrderUpdate) {
+      onPostSendOrderUpdate(item.ordineId, {
+        template,
+        sequenzaStep: item.sequenzaStep,
+        ruleCondition: rule?.condizioneMateriale,
+        timestamp,
+      });
+      return;
+    }
+
     if (!onUpdateOrder) return;
     const order = orders.find((o) => o.id === item.ordineId);
     if (!order) return;
 
-    const now = new Date();
-    const dStr = now.toLocaleDateString('it-IT');
-    const tStr = now.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
     const isoNow = now.toISOString();
-    const template = templates.find((t) => t.id === item.templateId);
-
     const isAvvio =
       item.sequenzaStep === 1 ||
       rule?.condizioneMateriale === 'attivazione_da_inviare' ||
-      template?.categoria === 'Avvio';
+      isAvvioCategory(template?.categoria);
+    const isReport = isReportCategory(template?.categoria);
 
     if (isAvvio) {
       onUpdateOrder({
         ...order,
-        dataOraAttivazione: order.dataOraAttivazione?.trim() ? order.dataOraAttivazione : `${dStr} ${tStr}`,
+        dataOraAttivazione: timestamp,
         ultimoInvio: isoNow,
         stepSequenzaCompletato: Math.max(order.stepSequenzaCompletato || 0, 1),
         stato: order.stato === 'In attesa materiale' ? 'Servizio attivo' : order.stato,
+      });
+    } else if (isReport) {
+      onUpdateOrder({
+        ...order,
+        dataOraReport: timestamp,
+        ultimoInvio: isoNow,
       });
     } else {
       onUpdateOrder({
@@ -709,6 +739,33 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
             </label>
           </div>
         </div>
+
+        {/* Auto-dispatch status & warning bar */}
+        {effectiveAutoScheduler && rules.some((r) => r.attiva && (r.modalitaInvioM365 === 'send' || r.modalitaInvioM365 === 'draft')) && (
+          <div
+            className={`px-3 py-2 rounded-lg border text-[11px] flex items-center gap-2 ${
+              bridgeHealth?.ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            {bridgeHealth?.ok ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>
+                  <strong>Invio automatico attivo:</strong> le regole impostate su &ldquo;Invia automaticamente&rdquo; o &ldquo;Bozza&rdquo; vengono spedite in automatico tramite Microsoft Outlook appena raggiungono la condizione prevista.
+                </span>
+              </>
+            ) : (
+              <>
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>
+                  <strong>Invio automatico in attesa di Outlook PC:</strong> sono presenti regole automatiche attive. Avvia <strong>PCCDesk_Outlook.exe</strong> (con Microsoft Outlook aperto) per permettere l&apos;invio automatico senza intervento manuale.
+                </span>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {lastCheckMessage && (
@@ -940,7 +997,7 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
                 Coda di Invio Programma Outlook ({pendingCount} in attesa)
               </h3>
               <p className="text-[11px] text-slate-500">
-                Email personalizzate per ogni Comune con date dinamiche: aprile come file .EML oppure spediscile/salvale in bozza dentro il tuo programma Outlook PC.
+                Email personalizzate per ogni Comune con date dinamiche: aprili come file .EML oppure spediscile/salvale in bozza dentro il tuo programma Outlook PC.
               </p>
             </div>
           </div>
@@ -1038,6 +1095,11 @@ export const AutomationTab: React.FC<AutomationTabProps> = ({
                         {item.sequenzaStep && (
                           <span className="px-1.5 py-0.2 text-[10px] font-bold bg-purple-100 text-purple-800 rounded">
                             Step {item.sequenzaStep}
+                          </span>
+                        )}
+                        {item.isSimulation && (
+                          <span className="px-1.5 py-0.2 text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-300 rounded">
+                            Simulazione
                           </span>
                         )}
                       </div>

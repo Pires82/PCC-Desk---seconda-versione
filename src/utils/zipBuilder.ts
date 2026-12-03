@@ -115,3 +115,68 @@ export function createZipBlob(entries: ZipEntryInput[]): Blob {
 
   return new Blob(blobParts, { type: 'application/zip' });
 }
+
+export async function parseZipArchive(buffer: ArrayBuffer): Promise<Map<string, Uint8Array>> {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  const decoder = new TextDecoder('utf-8');
+  const entries = new Map<string, Uint8Array>();
+
+  // Locate End of Central Directory (0x06054b50)
+  const minOffset = Math.max(0, bytes.length - 65557);
+  let eocdOffset = -1;
+  for (let i = bytes.length - 22; i >= minOffset; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error('File ZIP non valido o danneggiato.');
+  }
+
+  const cdCount = view.getUint16(eocdOffset + 10, true);
+  let cdOffset = view.getUint32(eocdOffset + 16, true);
+
+  for (let i = 0; i < cdCount; i++) {
+    if (cdOffset + 46 > bytes.length || view.getUint32(cdOffset, true) !== 0x02014b50) {
+      break;
+    }
+    const method = view.getUint16(cdOffset + 10, true);
+    const compressedSize = view.getUint32(cdOffset + 20, true);
+    const nameLen = view.getUint16(cdOffset + 28, true);
+    const extraLen = view.getUint16(cdOffset + 30, true);
+    const commentLen = view.getUint16(cdOffset + 32, true);
+    const localOffset = view.getUint32(cdOffset + 42, true);
+
+    const name = decoder.decode(bytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen));
+    cdOffset += 46 + nameLen + extraLen + commentLen;
+
+    if (!name || name.endsWith('/')) continue;
+    if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) {
+      continue;
+    }
+
+    const localNameLen = view.getUint16(localOffset + 26, true);
+    const localExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const rawSlice = bytes.subarray(dataStart, dataStart + compressedSize);
+
+    if (method === 0) {
+      entries.set(name, new Uint8Array(rawSlice));
+    } else if (method === 8) {
+      if (typeof DecompressionStream === 'undefined') {
+        throw new Error('Decompressione DEFLATE non supportata da questo browser.');
+      }
+      const stream = new Blob([new Uint8Array(rawSlice)])
+        .stream()
+        .pipeThrough(new DecompressionStream('deflate-raw'));
+      const decompressedBuf = await new Response(stream).arrayBuffer();
+      entries.set(name, new Uint8Array(decompressedBuf));
+    } else {
+      throw new Error(`Metodo di compressione ZIP non supportato (${method}) per "${name}".`);
+    }
+  }
+
+  return entries;
+}

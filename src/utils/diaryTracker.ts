@@ -366,6 +366,22 @@ export function trackOrderChanges(prevOrder: Order | undefined, nextOrder: Order
     );
   }
 
+  const prevAttServ = prevOrder.attivazioniServizi || {};
+  const nextAttServ = nextOrder.attivazioniServizi || {};
+  (['allineamento', 'scadenze', 'altro'] as const).forEach((svcKey) => {
+    if ((prevAttServ[svcKey] || '') !== (nextAttServ[svcKey] || '')) {
+      const svcLabel = svcKey === 'allineamento' ? 'Allineamento' : svcKey === 'scadenze' ? 'Scadenze' : 'Altri Servizi';
+      newEntries.push(
+        makeEntry(
+          'lavorazione',
+          `Attivazione ${svcLabel}`,
+          `Avvio ${svcLabel} ${stamp.dataOra} da "${fmtVal(prevAttServ[svcKey])}" a "${fmtVal(nextAttServ[svcKey])}"`,
+          stamp
+        )
+      );
+    }
+  });
+
   if ((prevOrder.fattoStepPrecedente || 'No') !== (nextOrder.fattoStepPrecedente || 'No')) {
     newEntries.push(
       makeEntry(
@@ -387,6 +403,22 @@ export function trackOrderChanges(prevOrder: Order | undefined, nextOrder: Order
       )
     );
   }
+
+  const prevRepServ = prevOrder.reportServizi || {};
+  const nextRepServ = nextOrder.reportServizi || {};
+  (['allineamento', 'scadenze'] as const).forEach((svcKey) => {
+    if ((prevRepServ[svcKey] || '') !== (nextRepServ[svcKey] || '')) {
+      const svcLabel = svcKey === 'allineamento' ? 'Report Allineamento' : 'Report Scadenze';
+      newEntries.push(
+        makeEntry(
+          'lavorazione',
+          svcLabel,
+          `${svcLabel} ${stamp.dataOra} da "${fmtVal(prevRepServ[svcKey])}" a "${fmtVal(nextRepServ[svcKey])}"`,
+          stamp
+        )
+      );
+    }
+  });
 
   if ((prevOrder.dataFattura || '') !== (nextOrder.dataFattura || '') || Boolean(prevOrder.arretratiFatturati) !== Boolean(nextOrder.arretratiFatturati)) {
     const prevFat = `${fmtVal(prevOrder.dataFattura)}${prevOrder.arretratiFatturati ? ' (Arretrati Fatturati)' : ''}`;

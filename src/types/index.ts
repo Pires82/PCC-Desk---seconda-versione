@@ -154,15 +154,24 @@ export interface Order {
   // Materiale inviato (4 voci centrate con titoli in grassetto)
   materiale: MaterialeDettaglio;
 
-  // Data e ora inizio lavorazione & mail di attivazione
+  // Data e ora inizio lavorazione & mail di attivazione (complessiva e divisa per servizio)
   dataOraInizioLavorazione?: string;
   dataOraAttivazione?: string;
+  attivazioniServizi?: {
+    allineamento?: string;
+    scadenze?: string;
+    altro?: string;
+  };
 
   // Step precedente fatto (valido dal 2° trimestre in poi)
   fattoStepPrecedente?: StatoSemplice; // 'Sì' | 'No'
 
   // Report (Data e ora invio report, inseribile SEMPRE anche al primo trimestre)
   dataOraReport?: string;
+  reportServizi?: {
+    allineamento?: string;
+    scadenze?: string;
+  };
 
   // Fattura (Inseribile solo a gennaio / 4° trimestre a meno che non ci siano arretrati)
   dataFattura?: string;
@@ -206,12 +215,24 @@ export interface Order {
 
 export type TemplateCategoria =
   | 'Avvio'
+  | 'Avvio allineamento'
+  | 'Avvio scadenze'
+  | 'Avvio altro'
+  | 'Report allineamento'
+  | 'Report scadenze'
   | 'Sollecito materiale (avvio)'
   | 'Sollecito materiale (mancante)'
   | 'Sollecito materiale (senza mandati)'
   | 'Comunicazione debito'
   | 'Scadenza'
   | 'Altro';
+
+export interface EmailAttachmentPayload {
+  name: string;
+  mimeType: string;
+  contentBase64: string;
+  size?: number;
+}
 
 export interface EmailTemplate {
   id: string;
@@ -294,6 +315,7 @@ export interface QueuedEmail {
   dataProgrammata: string;
   stato: 'In attesa' | 'Inviata' | 'Annullata' | 'Bozza';
   motivo: string;
+  isSimulation?: boolean;
 }
 
 export interface EmailLog {
@@ -366,5 +388,6 @@ export interface WorkspaceContext {
   ownerEmail: string;
   sharedWorkEmail: string;
   authorizedEmails: string[];
+  isExplicitlyDetached?: boolean;
 }
 

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { SecurityConfig } from '../types';
 import {
   MASTER_ADMIN_EMAIL,
+  DEFAULT_COLLABORATOR_EMAIL,
   verifyAccessPassword,
   verifyPassepartoutCode,
   isVerifiedGoogleAdmin,
@@ -322,7 +323,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     onClick={onCloudSignIn}
                     className="text-xs text-blue-600 hover:text-blue-800 font-semibold hover:underline cursor-pointer"
                   >
-                    Oppure accedi con Account Google ({MASTER_ADMIN_EMAIL}) per sincronizzare / sbloccare
+                    Accedi con Google ({MASTER_ADMIN_EMAIL} o {DEFAULT_COLLABORATOR_EMAIL}) per sincronizzare / sbloccare
                   </button>
                 </div>
               )}
